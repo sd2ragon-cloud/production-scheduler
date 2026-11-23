@@ -1,6 +1,17 @@
 // DB 백업/복원 공용 로직 (앱의 /api/backup, scripts/db-dump.mjs, scripts/db-restore.mjs가 함께 사용).
 // 백업 파일 = JSON 한 개: 각 테이블의 생성문(schema)과 모든 행(rows). 이 파일 하나로 어디서든 그대로 복원된다.
 import { createClient } from '@libsql/client';
+import { readFileSync } from 'node:fs';
+
+// .env.local / .env 의 TURSO_* 값을 환경변수로 채운다(이미 설정돼 있으면 그대로). 토큰을 명령줄에 쓰지 않기 위함.
+for (const f of ['.env.local', '.env']) {
+  try {
+    for (const line of readFileSync(f, 'utf8').split(String.fromCharCode(10))) {
+      const m = line.match(/^\s*(TURSO_DATABASE_URL|TURSO_AUTH_TOKEN)\s*=\s*(.*?)\s*$/);
+      if (m && m[2] && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
+    }
+  } catch { /* 파일 없음 → 무시 */ }
+}
 
 // 외래키(설비·주문 → 배정) 순서를 지켜 넣기 위한 우선순위. 나머지 테이블은 그 뒤에 넣는다.
 const ORDER = ['settings', 'machines', 'breaks', 'buckets', 'orders', 'schedule_entries', 'downtimes', 'audit_log'];

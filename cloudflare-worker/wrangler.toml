@@ -1,0 +1,12 @@
+# 외부 접속 고정 주소 Worker (https://scheduler.miraen-ls.workers.dev)
+# 배포: 이 폴더에서  npx wrangler@4 deploy
+# 비밀값 TOKEN_SHA256 = 노트북 data\cf-tunnel-token.txt 의 SHA-256 (사내망 /api/diag 의 cloudflare.tokenSha256)
+#   npx wrangler@4 secret put TOKEN_SHA256
+name = "scheduler"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+
+[[kv_namespaces]]
+binding = "TUNNEL"
+id = "f855c0c237d040f5a5d3e1a0c57788ff"

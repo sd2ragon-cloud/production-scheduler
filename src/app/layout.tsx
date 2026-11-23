@@ -1,18 +1,21 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 import NavBar from "./components/NavBar";
 import { ProcessProvider } from "./components/ProcessContext";
 import { AuthProvider } from "./components/AuthContext";
 
-const geistSans = Geist({
+// 글꼴은 프로젝트 안의 파일을 쓴다(빌드 때 Google Fonts를 받지 않음 — 회사 방화벽이 막아 빌드가 실패함).
+const geistSans = localFont({
+  src: "./fonts/Geist-Variable.woff2",
   variable: "--font-geist-sans",
-  subsets: ["latin"],
+  weight: "100 900",
 });
 
-const geistMono = Geist_Mono({
+const geistMono = localFont({
+  src: "./fonts/GeistMono-Variable.woff2",
   variable: "--font-geist-mono",
-  subsets: ["latin"],
+  weight: "100 900",
 });
 
 export const metadata: Metadata = {
