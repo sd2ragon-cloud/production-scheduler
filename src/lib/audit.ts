@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { getDb } from './db';
 import { getAdminRole } from './auth-token';
+import { nowLocal } from './date';
 
 // 삭제 이력(감사 로그). 개인 계정이 없는 구조라 '누가'를 대신할 단서를 함께 남긴다:
 //  · device      : 브라우저에 심어둔 고유 PC 식별자(쿠키 ps_device) — IP가 바뀌어도 유지됨
@@ -39,9 +40,10 @@ export async function logAudit(req: NextRequest, input: AuditInput): Promise<voi
     const role = getAdminRole(req) || '';
     const db = await getDb();
     await db.execute({
-      sql: `INSERT INTO audit_log (action, process_line, target, detail, role, device, device_name, ip, via)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      sql: `INSERT INTO audit_log (at, action, process_line, target, detail, role, device, device_name, ip, via)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
+        nowLocal(),
         String(input.action),
         String(input.line ?? ''),
         String(input.target ?? '').slice(0, 500),

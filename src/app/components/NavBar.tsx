@@ -93,6 +93,9 @@ export default function NavBar() {
           {isAdmin ? (
             <div className="flex items-center gap-1">
               <span className="px-2 py-1 text-xs font-bold border border-blue-300 bg-blue-50 text-blue-700 whitespace-nowrap">{role ? ROLE_LABELS[role] : "관리자"} 모드</span>
+              {role !== "ctp" && (
+                <a href="/api/backup" title="전체 데이터를 백업 파일로 내려받습니다 (큰 작업 전에 권장)" className="px-2 py-1 text-xs font-medium border border-gray-300 bg-white text-gray-600 hover:bg-gray-100 transition whitespace-nowrap">💾 백업</a>
+              )}
               <button onClick={adminChange} title="현재 모드의 비밀번호 변경" className="px-2 py-1 text-xs font-medium border border-gray-300 bg-white text-gray-600 hover:bg-gray-100 transition whitespace-nowrap">비번 변경</button>
               <button onClick={adminLogout} className="px-2.5 py-1 text-xs font-medium border border-gray-300 bg-white text-gray-700 hover:bg-gray-100 transition whitespace-nowrap">로그아웃</button>
             </div>

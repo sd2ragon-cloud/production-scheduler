@@ -12,8 +12,8 @@ export const dynamic = 'force-dynamic'; // 빌드 시 캐시 금지, 매 요청�
 const BUILD_TAG = 'delete-confirmations-2026-09-09';
 
 export async function GET() {
-  let deployedSha = 'unknown';
-  try {
+  let deployedSha = process.env.RENDER_GIT_COMMIT || 'unknown';
+  if (!process.env.RENDER_GIT_COMMIT) try {
     deployedSha = (await readFile(path.join(process.cwd(), '.last_sha'), 'utf8')).trim();
   } catch {
     deployedSha = 'dev'; // .last_sha 없는 개발 환경

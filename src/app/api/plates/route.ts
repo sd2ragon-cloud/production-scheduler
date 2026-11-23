@@ -3,6 +3,7 @@ import { getDb } from '@/lib/db';
 import { getAdminRole } from '@/lib/auth-token';
 import { ROLE_LABELS } from '@/lib/factory-config';
 import { PLATE_LINES, PLATE_LEAD_MIN } from '@/lib/plates';
+import { nowLocal } from '@/lib/date';
 
 // CTP 판 출력 화면용.
 //  GET  : 매엽·윤전 전 설비의 배정 항목을 시작시각 순으로(판 필요 시각 = 시작 - PLATE_LEAD_MIN분)
@@ -56,9 +57,10 @@ export async function POST(req: NextRequest) {
 
   const deviceName = decodeURIComponent(req.cookies.get('ps_device_name')?.value || '');
   const by = (deviceName || ROLE_LABELS[role]).slice(0, 64);
+  const at = nowLocal();
   await db.batch(
     valid.map((id) => done
-      ? { sql: `UPDATE schedule_entries SET plate_done_at = datetime('now', 'localtime'), plate_done_by = ? WHERE id = ?`, args: [by, id] }
+      ? { sql: `UPDATE schedule_entries SET plate_done_at = ?, plate_done_by = ? WHERE id = ?`, args: [at, by, id] }
       : { sql: `UPDATE schedule_entries SET plate_done_at = '', plate_done_by = '' WHERE id = ?`, args: [id] }),
     'write',
   );

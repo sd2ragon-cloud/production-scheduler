@@ -15,6 +15,9 @@ let cachedSecret: string | null = null;
 
 function getSecret(): string {
   if (cachedSecret) return cachedSecret;
+  // 클라우드(Render)는 재시작마다 파일이 지워져 로그인이 풀리므로 환경변수 AUTH_SECRET을 우선 사용한다.
+  const env = (process.env.AUTH_SECRET || '').trim();
+  if (env) { cachedSecret = env; return env; }
   try {
     const s = readFileSync(SECRET_PATH, 'utf8').trim();
     if (s) { cachedSecret = s; return s; }
