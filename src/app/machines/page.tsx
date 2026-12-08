@@ -5,6 +5,7 @@ import { PROCESS_LINES, roleCanEditLine } from "@/lib/factory-config";
 import { SHIFT_NAMES, parseDayShifts, parseDateShifts, isShiftMarker } from "@/lib/shifts";
 import { todayLocal } from "@/lib/date";
 import { useAuth } from "../components/AuthContext";
+import { DEFAULT_DAYS_BASIS, normalizeDaysBasis, type DaysBasis } from "@/lib/days-basis";
 
 interface Machine {
   id: number;
@@ -90,6 +91,84 @@ function offDaysOfMachine(m: Machine): number[] {
 }
 
 // 공정 라인 하나의 설비 목록 열. 추가/수정/삭제/드래그 순서변경을 모두 이 라인 안에서 처리한다.
+// 배정 대기 '일수' 환산 기준(라인별): 일수 = 총 배정시간 ÷ (조 수 × 하루 근무시간).
+// 대시보드의 스케줄 출력·엑셀 '배정 대기' 옆 일수에 쓰인다. 그 라인 관리자만 변경.
+function DaysBasisBox({ processLine, isAdmin }: { processLine: string; isAdmin: boolean }) {
+  const [saved, setSaved] = useState<DaysBasis>(DEFAULT_DAYS_BASIS);
+  const [crews, setCrews] = useState(String(DEFAULT_DAYS_BASIS.crews));
+  const [hours, setHours] = useState(String(DEFAULT_DAYS_BASIS.hours));
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    fetch(`/api/days-basis?process_line=${encodeURIComponent(processLine)}`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (!alive) return;
+        const b = normalizeDaysBasis(d);
+        setSaved(b);
+        setCrews(String(b.crews));
+        setHours(String(b.hours));
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [processLine]);
+
+  const c = Number(crews);
+  const h = Number(hours);
+  const valid = c > 0 && c <= 1000 && h > 0 && h <= 24;
+  const changed = valid && (c !== saved.crews || h !== saved.hours);
+  const perDay = (b: DaysBasis) => Math.round(b.crews * b.hours * 10) / 10;
+
+  const save = async () => {
+    if (!valid) return;
+    setBusy(true);
+    setMsg("");
+    const r = await fetch("/api/days-basis", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ process_line: processLine, crews: c, hours: h }),
+    });
+    const d = await r.json().catch(() => ({}));
+    setBusy(false);
+    if (!r.ok) { alert(d.error || "저장 실패"); return; }
+    const b = normalizeDaysBasis(d);
+    setSaved(b);
+    setCrews(String(b.crews));
+    setHours(String(b.hours));
+    setMsg("저장됨");
+    setTimeout(() => setMsg(""), 1500);
+  };
+
+  return (
+    <div className="mb-3 border bg-white px-3 py-2 text-sm">
+      <div className="flex items-center justify-between mb-1">
+        <span className="font-medium text-gray-700">배정 대기 일수 기준</span>
+        <span className="text-xs text-gray-400">하루 {perDay(saved)}시간</span>
+      </div>
+      {isAdmin ? (
+        <div className="flex items-center gap-1 flex-wrap">
+          <input type="number" min={0.1} step={1} value={crews} onChange={(e) => setCrews(e.target.value)}
+            className="w-16 border px-2 py-1 text-right" aria-label="조 수" />
+          <span className="text-gray-600">개조 ×</span>
+          <input type="number" min={0.1} max={24} step={0.5} value={hours} onChange={(e) => setHours(e.target.value)}
+            className="w-16 border px-2 py-1 text-right" aria-label="하루 근무시간" />
+          <span className="text-gray-600">시간</span>
+          <button onClick={save} disabled={busy || !changed}
+            className="ml-auto px-3 py-1 bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-40 whitespace-nowrap">
+            저장
+          </button>
+          {msg && <span className="text-xs text-green-600">{msg}</span>}
+        </div>
+      ) : (
+        <div className="text-gray-600">{saved.crews}개조 × {saved.hours}시간</div>
+      )}
+      <p className="mt-1 text-xs text-gray-400">일수 = 총 배정시간 ÷ (조 수 × 하루 근무시간). 스케줄 출력·엑셀의 배정 대기에 표시됩니다.</p>
+    </div>
+  );
+}
+
 function MachineColumn({ processLine, isAdmin }: { processLine: string; isAdmin: boolean }) {
   const [machines, setMachines] = useState<Machine[]>([]);
   const [name, setName] = useState("");
@@ -274,6 +353,8 @@ function MachineColumn({ processLine, isAdmin }: { processLine: string; isAdmin:
         </h3>
         <span className="text-xs text-gray-400">{machines.length}대</span>
       </div>
+
+      {processLine !== "제책" && <DaysBasisBox processLine={processLine} isAdmin={isAdmin} />}
 
       {isAdmin && (
         <form onSubmit={handleAdd} className="flex gap-2 mb-3">

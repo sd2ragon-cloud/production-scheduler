@@ -107,6 +107,8 @@ async function startTunnel(bin: string): Promise<CfState | null> {
     'tunnel', '--no-autoupdate', '--protocol', 'http2',
     '--url', 'http://localhost:3000', '--logfile', CF_LOG,
   ], { detached: true, stdio: 'ignore', windowsHide: true });
+  // 실행 실패(백신 차단 등) 시 'error'를 받지 않으면 서버 프로세스 전체가 종료되므로 반드시 처리한다.
+  child.on('error', (e) => { log(`cloudflared spawn error: ${e.message}`); });
   child.unref();
   const pid = child.pid;
   await log(`started cloudflared pid=${pid}`);

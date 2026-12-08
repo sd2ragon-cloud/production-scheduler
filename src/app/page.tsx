@@ -7,6 +7,7 @@ import { parseParts, parsePartDurations, parsePartProcesses, partTotals, parsePa
 import { parseDayShifts, parseDateShifts, isShiftMarker } from "@/lib/shifts";
 import { isDoubleSided } from "@/lib/print";
 import { roleCanEditLine } from "@/lib/factory-config";
+import { DEFAULT_DAYS_BASIS, minutesToDays, normalizeDaysBasis, type DaysBasis } from "@/lib/days-basis";
 
 interface Machine {
   id: number;
@@ -240,6 +241,8 @@ export default function ScheduleBoard() {
   const [dtForm, setDtForm] = useState({ start: "", end: "", reason: "" });
   // 완료책명 메모장(라인 공용, 자유 입력). workNote=저장값, showNote=모달 열림, noteDraft=편집 중 텍스트
   const [workNote, setWorkNote] = useState("");
+  // 배정 대기 '일수' 환산 기준(라인별, 설비 관리에서 변경). 기본 10개조 × 10시간.
+  const [daysBasis, setDaysBasis] = useState<DaysBasis>(DEFAULT_DAYS_BASIS);
   const [showNote, setShowNote] = useState(false);
   const [noteDraft, setNoteDraft] = useState("");
   const [dragOrderId, setDragOrderId] = useState<number | null>(null);
@@ -300,8 +303,8 @@ export default function ScheduleBoard() {
     const seq = ++fetchSeqRef.current;
     const qs = `?process_line=${encodeURIComponent(line)}`;
     // 식사시간(breaks)은 전 공정 공통이라 process_line 필터 없이 받는다.
-    const [machRes, orderRes, schedRes, bucketRes, breakRes, dtRes, noteRes] = await Promise.all([
-      fetch(`/api/machines${qs}`), fetch(`/api/orders${qs}`), fetch(`/api/schedule${qs}`), fetch(`/api/buckets${qs}`), fetch(`/api/breaks`), fetch(`/api/downtimes`), fetch(`/api/worknote${qs}`),
+    const [machRes, orderRes, schedRes, bucketRes, breakRes, dtRes, noteRes, basisRes] = await Promise.all([
+      fetch(`/api/machines${qs}`), fetch(`/api/orders${qs}`), fetch(`/api/schedule${qs}`), fetch(`/api/buckets${qs}`), fetch(`/api/breaks`), fetch(`/api/downtimes`), fetch(`/api/worknote${qs}`), fetch(`/api/days-basis${qs}`),
     ]);
     const machData = await machRes.json();
     const orderData = await orderRes.json();
@@ -310,6 +313,7 @@ export default function ScheduleBoard() {
     const breakData = await breakRes.json();
     const dtData = await dtRes.json().catch(() => []);
     const noteData = await noteRes.json().catch(() => ({ note: "" }));
+    const basisData = await basisRes.json().catch(() => null);
     // 응답이 도착했을 때 사용자가 이미 다른 탭으로 옮겼다면(느린/순서 뒤바뀐 응답) 이 데이터는 폐기한다.
     if (processLineRef.current !== line) return;
     // 자동 새로고침 응답이 그 사이 시작된 다른 조회(사용자 작업)보다 늦게 오면 오래된 데이터이므로 버린다.
@@ -317,6 +321,7 @@ export default function ScheduleBoard() {
     setBreaks(Array.isArray(breakData) ? breakData : []);
     setDowntimes(Array.isArray(dtData) ? dtData : []);
     setWorkNote(typeof noteData?.note === "string" ? noteData.note : "");
+    setDaysBasis(normalizeDaysBasis(basisData));
     const activeMachines = machData.filter((m: Machine) => m.is_active);
     setMachines(activeMachines);
     // 배정 대기 풀: pending 주문 + 이미 배정됐어도(scheduled) '미배정으로 남은 구성'이 있는 다중구성 주문.
@@ -1880,8 +1885,8 @@ export default function ScheduleBoard() {
 
   // 분 → "N.Nh" (소요시간 합계 표기)
   const fmtH = (min: number) => `${Math.round(min / 6) / 10}h`;
-  // 분 → "N.N일" (일수 = 총 배정시간 ÷ 10개조 ÷ 10시간 = 분/6000, 소수점 1자리)
-  const fmtDays = (min: number) => `${Math.round(min / 600) / 10}일`;
+  // 분 → "N.N일" (일수 = 총 배정시간 ÷ (라인별 조 수 × 하루 근무시간), 소수점 1자리). 기준은 설비 관리에서 변경.
+  const fmtDays = (min: number) => `${minutesToDays(min, daysBasis)}일`;
 
   // 제책 '설비별 작업 목록'(첨부 양식용). 각 설비의 배정 순서대로 작업명·소요(시간)·예상완료·비고 행.
   // 배정이 없으면 rows는 빈 배열(양식에선 빈 줄 1개로 설비명만 표시).
