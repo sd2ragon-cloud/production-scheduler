@@ -149,10 +149,11 @@ function DaysBasisBox({ processLine, isAdmin }: { processLine: string; isAdmin: 
       </div>
       {isAdmin ? (
         <div className="flex items-center gap-1 flex-wrap">
-          <input type="number" min={0.1} step={1} value={crews} onChange={(e) => setCrews(e.target.value)}
+          {/* 화살표 증감은 min을 기준점으로 step 단위에 맞춘다. min이 0.1이면 10→9.6처럼 어긋나므로 step과 같은 배수로 둔다. */}
+          <input type="number" min={1} step={1} value={crews} onChange={(e) => setCrews(e.target.value)}
             className="w-16 border px-2 py-1 text-right" aria-label="조 수" />
           <span className="text-gray-600">개조 ×</span>
-          <input type="number" min={0.1} max={24} step={0.5} value={hours} onChange={(e) => setHours(e.target.value)}
+          <input type="number" min={0.5} max={24} step={0.5} value={hours} onChange={(e) => setHours(e.target.value)}
             className="w-16 border px-2 py-1 text-right" aria-label="하루 근무시간" />
           <span className="text-gray-600">시간</span>
           <button onClick={save} disabled={busy || !changed}
