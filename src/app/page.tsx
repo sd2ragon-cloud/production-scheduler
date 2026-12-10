@@ -262,6 +262,11 @@ export default function ScheduleBoard() {
   // 배정 대기 카드 순서 변경(위/아래 드래그)용 삽입 위치 표시
   const [waitReorderId, setWaitReorderId] = useState<number | null>(null);
   const [waitReorderAfter, setWaitReorderAfter] = useState(false);
+  // 1차 배정 칸 안에서 카드 순서 변경(위/아래 드래그)용 삽입 위치 표시
+  const [bucketReorder, setBucketReorder] = useState<{ bucketId: number; targetId: number | null; after: boolean } | null>(null);
+  // 지금 끌고 있는 주문 카드가 어디서 출발했는지: 'wait'=배정 대기, 숫자=그 1차 배정 칸, null=카드 드래그 아님.
+  // (한 주문이 구성별로 대기와 칸에 나뉘어 있을 수 있어, 주문 id만으로는 출발 위치를 알 수 없다)
+  const [dragSrcLoc, setDragSrcLoc] = useState<number | "wait" | null>(null);
   // 같은 제품 행 위에 드롭하면 '묶기(merge)' — 이 행을 초록으로 강조한다(삽입선 대신).
   const [mergeHoverId, setMergeHoverId] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
@@ -1132,6 +1137,7 @@ export default function ScheduleBoard() {
     setDragAll(false);
     setDropBucket(null);
     setDropTarget(null);
+    setDragSrcLoc(null);
   };
 
   const addBucket = async () => {
@@ -1216,7 +1222,10 @@ export default function ScheduleBoard() {
 
   // 지금 '배정 대기 카드 전체'를 순서 변경 목적으로 끌고 있는가 (부분 칩·설비 드래그·1차배정 카드가 아님)
   const isReorderingWaitCard = (): boolean =>
-    dragOrderId !== null && !dragPart && dragEntryId === null && dragSplit === null && waitingOrders.some((o) => o.id === dragOrderId);
+    dragOrderId !== null && !dragPart && dragEntryId === null && dragSplit === null && dragSrcLoc === "wait" && waitingOrders.some((o) => o.id === dragOrderId);
+  // 지금 '1차 배정 칸(bucketId)의 카드 전체'를 같은 칸 안에서 순서 변경 목적으로 끌고 있는가
+  const isReorderingBucketCard = (bucketId: number): boolean =>
+    dragOrderId !== null && !dragPart && dragEntryId === null && dragSplit === null && dragSrcLoc === bucketId;
   // 커서 Y로 삽입 위치(어느 카드 앞/뒤)를 계산. 카드 사이 빈 공간·목록 위아래 끝에서도 동작.
   const waitInsertAt = (container: HTMLElement, clientY: number): { targetId: number | null; after: boolean } => {
     const cards = Array.from(container.querySelectorAll<HTMLElement>("[data-oid]")).filter((c) => Number(c.dataset.oid) !== dragOrderId);
@@ -1257,6 +1266,35 @@ export default function ScheduleBoard() {
     },
     onDragLeave: (e: React.DragEvent<HTMLElement>) => {
       if (!e.currentTarget.contains(e.relatedTarget as Node)) setWaitReorderId(null);
+    },
+  } : {};
+
+  // 1차 배정 칸 카드 목록에 붙이는 순서변경 DnD 핸들러. 같은 칸에서 끌어온 카드일 때만 동작하고,
+  // 그 외(대기·다른 칸·설비에서 끌어온 것)는 칸 자체의 드롭(= 1차 배정)으로 그대로 흘려보낸다.
+  const bucketReorderDnd = (bucketId: number, bucketOrderIds: number[]) => isAdmin ? {
+    onDragOver: (e: React.DragEvent<HTMLElement>) => {
+      if (!isReorderingBucketCard(bucketId)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const t = waitInsertAt(e.currentTarget, e.clientY);
+      setBucketReorder((prev) => (prev && prev.bucketId === bucketId && prev.targetId === t.targetId && prev.after === t.after ? prev : { bucketId, ...t }));
+    },
+    onDrop: (e: React.DragEvent<HTMLElement>) => {
+      if (!isReorderingBucketCard(bucketId) || dragOrderId === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const t = waitInsertAt(e.currentTarget, e.clientY);
+      const moving = dragOrderId;
+      const ids = bucketOrderIds.filter((id) => id !== moving);
+      let idx = t.targetId === null ? ids.length : ids.indexOf(t.targetId);
+      if (idx < 0) idx = ids.length; else if (t.targetId !== null && t.after) idx += 1;
+      ids.splice(idx, 0, moving);
+      clearDragState();
+      setDropBucket(null);
+      if (ids.join(",") !== bucketOrderIds.join(",")) handleReorderWaiting(ids);
+    },
+    onDragLeave: (e: React.DragEvent<HTMLElement>) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node)) setBucketReorder(null);
     },
   } : {};
 
@@ -1716,6 +1754,8 @@ export default function ScheduleBoard() {
     setDropTarget(null);
     setMergeHoverId(null);
     setOverWaitPanel(false);
+    setDragSrcLoc(null);
+    setBucketReorder(null);
   };
 
   // 현재 드래그 중인 항목이 속한 주문 id (없으면 null)
@@ -2270,14 +2310,21 @@ export default function ScheduleBoard() {
         data-oid={order.id}
         draggable={isAdmin}
         onDragStart={() => {
+          setDragSrcLoc(isWaiting ? "wait" : (bucketId ?? null));
           if (isWaiting) setOverWaitPanel(true); // 드래그 시작 즉시 옆 열 스크롤 잠금(타이밍 지연으로 엉뚱한 열이 올라가는 것 방지)
           return hasParts ? onDragStartAll(order.id, remainingParts) : onDragStartOrder(order.id);
         }}
-        onDragEnd={() => { setWaitReorderId(null); setOverWaitPanel(false); }}
-        title={hasParts ? "이 카드의 구성 전체를 설비/칸으로 드래그 (칸=한 칸에 모아 1차 배정)" : (isWaiting ? "위/아래로 드래그하여 배정 대기 순서 변경" : undefined)}
+        onDragEnd={() => { setWaitReorderId(null); setBucketReorder(null); setDragSrcLoc(null); setOverWaitPanel(false); }}
+        title={hasParts ? "이 카드의 구성 전체를 설비/칸으로 드래그 (칸=한 칸에 모아 1차 배정). 같은 목록 안에서 위/아래로 끌면 순서 변경" : (isWaiting ? "위/아래로 드래그하여 배정 대기 순서 변경" : "위/아래로 드래그하여 칸 안 순서 변경")}
         className={`p-2.5 border transition hover:shadow-sm cursor-grab active:cursor-grabbing ${
           dragOrderId === order.id && !dragPart ? "opacity-40" : ""
-        } ${waitReorderId === order.id ? (waitReorderAfter ? "border-b-2 border-b-blue-500" : "border-t-2 border-t-blue-500") : "border-gray-200"} bg-white`}
+        } ${(() => {
+          // 삽입 위치 표시선: 배정 대기는 대기 카드에만, 칸 순서변경은 그 칸의 카드에만 그린다.
+          const mark = isWaiting
+            ? (waitReorderId === order.id ? waitReorderAfter : null)
+            : (bucketReorder && bucketReorder.bucketId === bucketId && bucketReorder.targetId === order.id ? bucketReorder.after : null);
+          return mark === null ? "border-gray-200" : (mark ? "border-b-2 border-b-blue-500" : "border-t-2 border-t-blue-500");
+        })()} bg-white`}
         style={order.mark_color && MARK_BG[order.mark_color] ? { background: MARK_BG[order.mark_color] } : undefined}
       >
         <div>
@@ -3349,6 +3396,7 @@ export default function ScheduleBoard() {
                 <div
                   key={b.id}
                   onDragOver={(e) => {
+                    if (isReorderingBucketCard(b.id)) { e.preventDefault(); return; } // 같은 칸 안 순서변경: 칸 강조 안 함
                     if (dragOrderId !== null || dragEntryId !== null || dragSplit !== null) {
                       e.preventDefault();
                       if (dropBucket !== b.id) setDropBucket(b.id);
@@ -3357,7 +3405,11 @@ export default function ScheduleBoard() {
                   onDragLeave={(e) => {
                     if (!e.currentTarget.contains(e.relatedTarget as Node) && dropBucket === b.id) setDropBucket(null);
                   }}
-                  onDrop={() => onDropOnBucket(b.id)}
+                  onDrop={() => {
+                    // 같은 칸 카드를 목록 밖(칸 제목 등)에 놓으면 아무 일도 하지 않는다(같은 칸 재배정 방지).
+                    if (isReorderingBucketCard(b.id)) { clearDragState(); return; }
+                    onDropOnBucket(b.id);
+                  }}
                   className={isTarget ? "ring-2 ring-inset ring-blue-500 bg-blue-50/40" : ""}
                 >
                   <div className="bg-gray-100 pl-4 pr-6 py-2 flex items-center justify-between border-b border-black">
@@ -3382,7 +3434,7 @@ export default function ScheduleBoard() {
                       )}
                     </div>
                   </div>
-                  <div className="p-1.5 space-y-1 min-h-[12rem]">
+                  <div className="p-1.5 space-y-1 min-h-[12rem]" {...bucketReorderDnd(b.id, bucketOrders.map((o) => o.id))}>
                     {bucketOrders.length === 0 ? (
                       <div className="text-center text-gray-300 text-[11px] py-2">여기로 끌어다 1차 배정</div>
                     ) : (
@@ -3405,7 +3457,7 @@ export default function ScheduleBoard() {
         }`}
         onDragOver={(e) => {
           // 배정 대기 카드끼리 순서만 바꾸는 드래그면 패널(배정 취소) 하이라이트/처리를 하지 않는다.
-          const reorderingWaitCard = dragOrderId !== null && !dragPart && dragEntryId === null && dragSplit === null && waitingOrders.some((o) => o.id === dragOrderId);
+          const reorderingWaitCard = isReorderingWaitCard();
           if (reorderingWaitCard) {
             // 패널 어디(헤더·빈 공간 포함)에 있어도 옆 열 스크롤 잠금 유지 → 자동스크롤이 기계별 작업계획을 못 건드림
             if (!overWaitPanel) setOverWaitPanel(true);
@@ -3420,7 +3472,7 @@ export default function ScheduleBoard() {
           if (!e.currentTarget.contains(e.relatedTarget as Node)) setWaitingDrop(false);
         }}
         onDrop={() => {
-          const reorderingWaitCard = dragOrderId !== null && !dragPart && dragEntryId === null && dragSplit === null && waitingOrders.some((o) => o.id === dragOrderId);
+          const reorderingWaitCard = isReorderingWaitCard();
           setWaitingDrop(false);
           if (reorderingWaitCard) { clearDragState(); return; } // 순서 변경 드롭은 카드가 처리
           onDropOnWaiting();
