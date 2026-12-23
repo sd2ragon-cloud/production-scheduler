@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "../components/AuthContext";
+import { buildPlateWorkbook } from "./excel";
 
 // CTP(판 출력) 전용 화면.
 // 매엽·윤전 전 설비의 작업을 '작업 시작 시각' 순으로 한 줄로 보여주고, 판 필요 시각(시작 - 준비시간)을 표시한다.
@@ -50,6 +51,22 @@ function dayLabel(key: string, todayKey: string): string {
   const diff = Math.round((d.getTime() - new Date(todayKey + "T00:00:00").getTime()) / 86400e3);
   return diff === 0 ? `${base} 오늘` : diff === 1 ? `${base} 내일` : base;
 }
+// 완료 시각 표기 "MM/DD HH:MM" ('YYYY-MM-DD HH:MM:SS' 저장값에서)
+function doneStamp(s: string): string {
+  return s ? `${s.slice(5, 7)}/${s.slice(8, 10)} ${s.slice(11, 16)}` : "";
+}
+// 시작 시각 순으로 정렬된 목록을 날짜별로 묶는다.
+function groupByDay(list: PlateEntry[]): { key: string; rows: PlateEntry[] }[] {
+  const out: { key: string; rows: PlateEntry[] }[] = [];
+  for (const e of list) {
+    const t = toMs(e.start_time);
+    const key = Number.isFinite(t) ? dayKey(t) : "";
+    const last = out[out.length - 1];
+    if (last && last.key === key) last.rows.push(e);
+    else out.push({ key, rows: [e] });
+  }
+  return out;
+}
 function lsGet(k: string): string {
   try { return localStorage.getItem(k) || ""; } catch { return ""; }
 }
@@ -87,6 +104,7 @@ export default function CtpPage() {
   const [machine, setMachine] = useState("all");
   const [hideDone, setHideDone] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const alertCountRef = useRef(0);
 
   // 필터·확인 기록 복원(PC별)
@@ -160,23 +178,20 @@ export default function CtpPage() {
     return Array.from(seen.entries()).filter(([, l]) => line === "all" || l === line).map(([n]) => n);
   }, [entries, line]);
 
-  const visible = useMemo(() => entries.filter((e) =>
+  // 공정·설비 필터만 적용한 목록. 인쇄·엑셀은 이것을 쓴다('출력완료 숨기기'는 화면에만 적용 —
+  // 완료된 작업이 인쇄물에서 빠지면 완료 여부를 확인할 수 없다).
+  const filtered = useMemo(() => entries.filter((e) =>
     (line === "all" || e.process_line === line) &&
-    (machine === "all" || e.machine_name === machine) &&
-    (!hideDone || !e.plate_done_at || isUnhandled(e)),
-  ), [entries, line, machine, hideDone, isUnhandled]);
+    (machine === "all" || e.machine_name === machine),
+  ), [entries, line, machine]);
+  const visible = useMemo(
+    () => filtered.filter((e) => !hideDone || !e.plate_done_at || isUnhandled(e)),
+    [filtered, hideDone, isUnhandled],
+  );
 
-  const groups = useMemo(() => {
-    const out: { key: string; rows: PlateEntry[] }[] = [];
-    for (const e of visible) {
-      const t = toMs(e.start_time);
-      const key = Number.isFinite(t) ? dayKey(t) : "";
-      const last = out[out.length - 1];
-      if (last && last.key === key) last.rows.push(e);
-      else out.push({ key, rows: [e] });
-    }
-    return out;
-  }, [visible]);
+  const groups = useMemo(() => groupByDay(visible), [visible]);
+  const printGroups = useMemo(() => groupByDay(filtered), [filtered]);
+  const doneCount = filtered.filter((e) => e.plate_done_at).length;
 
   const todayKey = dayKey(now);
   const overdue = entries.filter((e) => !e.plate_done_at && Number.isFinite(toMs(e.start_time)) && toMs(e.start_time) <= now);
@@ -216,6 +231,43 @@ export default function CtpPage() {
   };
 
   const printStamp = new Date(updatedAt || now);
+  const basisText = `${updatedAt ? printStamp.toLocaleString("ko-KR") : ""} 기준 · 판 필요 = 작업 시작 ${leadMin}분 전 · 이후 순서 변경은 화면(/ctp)에서 확인${line !== "all" ? ` · ${line}` : ""}${machine !== "all" ? ` · ${machine}` : ""}`;
+
+  const downloadExcel = async () => {
+    setExporting(true);
+    try {
+      const buf = await buildPlateWorkbook(filtered.map((e) => {
+        const start = toMs(e.start_time);
+        const ok = Number.isFinite(start);
+        const d = new Date(start);
+        return {
+          date: ok ? `${d.getMonth() + 1}/${d.getDate()} (${WEEK[d.getDay()]})` : "일정 미정",
+          need: ok ? hm(start - leadMs) : "",
+          start: ok ? hm(start) : "",
+          line: e.process_line,
+          machine: e.machine_name,
+          product: e.product_name,
+          part: e.component_part,
+          quantity: Number(e.quantity) || null,
+          notes: e.notes || "",
+          done: !!e.plate_done_at,
+          doneAt: doneStamp(e.plate_done_at),
+          doneBy: e.plate_done_at ? e.plate_done_by : "",
+        };
+      }), basisText);
+      const url = URL.createObjectURL(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+      const a = document.createElement("a");
+      a.href = url;
+      const scope = machine !== "all" ? `_${machine}` : line !== "all" ? `_${line}` : "";
+      a.download = `CTP판출력순서${scope}_${dayKey(printStamp.getTime()).replace(/-/g, "")}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      alert("엑셀 파일을 만들지 못했습니다. 새로고침 후 다시 시도하세요.");
+    } finally {
+      setExporting(false);
+    }
+  };
 
   return (
     <>
@@ -230,7 +282,9 @@ export default function CtpPage() {
             {error ? "⚠ 서버 연결 끊김 — 화면이 최신이 아닐 수 있습니다" : `자동 갱신 중 · 마지막 ${updatedAt ? new Date(updatedAt).toLocaleTimeString("ko-KR") : "-"}`}
           </span>
           <button onClick={load} className="px-2.5 py-1 text-xs border border-gray-300 bg-white hover:bg-gray-100">⟳ 지금 새로고침</button>
-          <button onClick={() => window.print()} className="px-2.5 py-1 text-xs border border-gray-300 bg-white hover:bg-gray-100">🖨 인쇄</button>
+          <button onClick={() => window.print()} className="px-2.5 py-1 text-xs border border-gray-300 bg-white hover:bg-gray-100" title="완료된 작업까지 모두 인쇄합니다">🖨 인쇄</button>
+          <button onClick={downloadExcel} disabled={!loaded || exporting || filtered.length === 0} title="완료된 작업까지 모두 엑셀(.xlsx) 파일로 내려받습니다"
+            className="px-2.5 py-1 text-xs border border-gray-300 bg-white hover:bg-gray-100 disabled:opacity-50">{exporting ? "만드는 중…" : "📊 엑셀"}</button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -248,7 +302,7 @@ export default function CtpPage() {
           </select>
           <label className="flex items-center gap-1 select-none">
             <input type="checkbox" checked={hideDone} onChange={(e) => setHideDone(e.target.checked)} />
-            출력완료 숨기기
+            출력완료 숨기기 <span className="text-gray-400">(화면만 · 인쇄/엑셀에는 모두 표시)</span>
           </label>
           {!canCheck && (
             <span className="text-gray-500">※ 출력완료 체크는 우측 상단에서 <b>CTP 담당자</b>로 로그인하면 할 수 있습니다.</span>
@@ -363,14 +417,17 @@ export default function CtpPage() {
       </div>
 
       {/* 인쇄용(화면에서는 숨김) */}
-      <div className="print-area hidden" style={{ padding: "10mm" }}>
+      <div className="print-area hidden" style={{ padding: "10mm 10mm 0" }}>
         <div style={{ fontSize: "14pt", fontWeight: 700 }}>CTP 판 출력 순서</div>
         <div style={{ fontSize: "9pt", marginBottom: "3mm" }}>
-          {updatedAt ? printStamp.toLocaleString("ko-KR") : ""} 기준 · 판 필요 = 작업 시작 {leadMin}분 전 · 이후 순서 변경은 화면(/ctp)에서 확인
-          {line !== "all" ? ` · ${line}` : ""}{machine !== "all" ? ` · ${machine}` : ""}
+          {basisText}
+          <br />
+          <b>전체 {filtered.length}건 · 완료 {doneCount}건 · 미완료 {filtered.length - doneCount}건</b>
         </div>
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "9pt" }}>
+        {/* 용지 여백이 0이라 2쪽부터 글자가 용지 끝에 붙는다 → 쪽마다 반복되는 머리·바닥 빈 줄로 여백을 만든다 */}
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "9pt", marginTop: "-8mm" }}>
           <thead>
+            <tr><td colSpan={7} style={{ height: "8mm", padding: 0, border: "none" }} /></tr>
             <tr>
               {["판 필요", "시작", "설비", "제품명", "구성", "수량", "판 출력"].map((h) => (
                 <th key={h} style={{ border: "1px solid #000", padding: "1mm 1.5mm", textAlign: "left", background: "#eee" }}>{h}</th>
@@ -378,26 +435,31 @@ export default function CtpPage() {
             </tr>
           </thead>
           <tbody>
-            {groups.map((g) => [
-              <tr key={`d-${g.key}`}>
+            {printGroups.map((g) => [
+              <tr key={`d-${g.key}`} style={{ breakInside: "avoid", breakAfter: "avoid" }}>
                 <td colSpan={7} style={{ border: "1px solid #000", padding: "1mm 1.5mm", fontWeight: 700, background: "#f6f6f6" }}>{dayLabel(g.key, todayKey)}</td>
               </tr>,
               ...g.rows.map((e) => {
                 const start = toMs(e.start_time);
                 return (
-                  <tr key={e.id}>
+                  <tr key={e.id} style={{ breakInside: "avoid", ...(e.plate_done_at ? { background: "#eee", printColorAdjust: "exact" } : {}) }}>
                     <td style={{ border: "1px solid #000", padding: "1mm 1.5mm", fontWeight: 700 }}>{Number.isFinite(start) ? hm(start - leadMs) : "-"}</td>
                     <td style={{ border: "1px solid #000", padding: "1mm 1.5mm" }}>{Number.isFinite(start) ? hm(start) : "-"}</td>
                     <td style={{ border: "1px solid #000", padding: "1mm 1.5mm" }}>{e.machine_name}</td>
                     <td style={{ border: "1px solid #000", padding: "1mm 1.5mm" }}>{e.product_name}</td>
                     <td style={{ border: "1px solid #000", padding: "1mm 1.5mm" }}>{e.component_part}</td>
                     <td style={{ border: "1px solid #000", padding: "1mm 1.5mm", textAlign: "right" }}>{Number(e.quantity) ? Number(e.quantity).toLocaleString() : ""}</td>
-                    <td style={{ border: "1px solid #000", padding: "1mm 1.5mm", width: "18mm" }}>{e.plate_done_at ? "✓" : ""}</td>
+                    <td style={{ border: "1px solid #000", padding: "1mm 1.5mm", width: "30mm", whiteSpace: "nowrap", fontWeight: e.plate_done_at ? 700 : 400 }}>
+                      {e.plate_done_at ? `✓ 완료 ${doneStamp(e.plate_done_at)}` : "□ 미완료"}
+                    </td>
                   </tr>
                 );
               }),
             ])}
           </tbody>
+          <tfoot>
+            <tr><td colSpan={7} style={{ height: "8mm", padding: 0, border: "none" }} /></tr>
+          </tfoot>
         </table>
       </div>
     </>
