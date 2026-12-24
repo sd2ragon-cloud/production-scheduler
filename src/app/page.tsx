@@ -3,7 +3,7 @@
 import { useEffect, useState, useCallback, useRef, useMemo, Fragment } from "react";
 import { useProcess } from "./components/ProcessContext";
 import { useAuth } from "./components/AuthContext";
-import { MoveBar, MoveDialog, moveToPosition } from "./components/MoveEntries";
+import { MoveBar, moveToPosition } from "./components/MoveEntries";
 import { parseParts, parsePartDurations, parsePartProcesses, partTotals, parsePartBuckets } from "@/lib/parts";
 import { parseDayShifts, parseDateShifts, isShiftMarker } from "@/lib/shifts";
 import { isDoubleSided } from "@/lib/print";
@@ -217,9 +217,8 @@ export default function ScheduleBoard() {
   const [allOrders, setAllOrders] = useState<Order[]>([]);
   const [schedule, setSchedule] = useState<ScheduleEntry[]>([]);
   const [buckets, setBuckets] = useState<Bucket[]>([]);
-  // 매엽·윤전: 끌지 않고 번호로 순서 이동. moveSel=네모칸으로 고른 작업(고른 순서대로, 한 설비만), moveDialogId=[이동] 창을 연 작업
+  // 매엽·윤전: 끌지 않고 번호로 순서 이동. moveSel=네모칸으로 고른 작업(고른 순서대로, 한 설비만)
   const [moveSel, setMoveSel] = useState<{ machineId: number; ids: number[] } | null>(null);
-  const [moveDialogId, setMoveDialogId] = useState<number | null>(null);
   const [moveBusy, setMoveBusy] = useState(false);
   // 되돌리기(Undo, 세션 방식): 각 라인별로 '변경 직전 상태' 스냅샷을 브라우저에 쌓아둔다.
   // fetchAll에서 상태가 실제로 바뀌면 직전 상태를 push하고, 되돌리기 시 서버로 복원한다.
@@ -1223,22 +1222,21 @@ export default function ScheduleBoard() {
   const handleMoveToPosition = async (machineId: number, ids: number[], pos: number) => {
     if (!isAdmin || moveBusy) return;
     setMoveBusy(true);
-    const close = () => { setMoveSel(null); setMoveDialogId(null); };
     try {
       const viewed = getEntriesForMachine(machineId).map((e) => e.id);
-      // 창을 열어 둔 사이 다른 사람이 바꿨을 수 있어 최신 목록을 받아 그 위에서 옮긴다
+      // 고르는 사이 다른 사람이 바꿨을 수 있어 최신 목록을 받아 그 위에서 옮긴다
       const fresh = await fetch(`/api/schedule?process_line=${encodeURIComponent(processLine)}`, { cache: "no-store" }).then((r) => r.json());
       if (!Array.isArray(fresh)) throw new Error();
       const latest = (fresh as ScheduleEntry[]).filter((e) => e.machine_id === machineId).sort((a, b) => a.sequence - b.sequence).map((e) => e.id);
       const moving = ids.filter((id) => latest.includes(id));
       if (moving.length === 0) {
         alert("고른 작업이 이 설비에 더 이상 없습니다. 화면을 새로 불러옵니다.");
-        close();
+        setMoveSel(null);
         await fetchAll();
         return;
       }
       const order = moveToPosition(viewed, latest, moving, pos);
-      if (order.every((id, i) => id === latest[i])) { close(); return; } // 자리 변화 없음
+      if (order.every((id, i) => id === latest[i])) { setMoveSel(null); return; } // 자리 변화 없음
       const res = await fetch("/api/schedule/reorder", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1252,7 +1250,7 @@ export default function ScheduleBoard() {
       await fetchAll();
       setSchedule((prev) => prev.map((e) => (moving.includes(e.id) ? { ...e, mark_color: "amber" } : e)));
       await Promise.all(moving.map((id) => fetch("/api/schedule/mark", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ entry_id: id, color: "amber" }) })));
-      close();
+      setMoveSel(null);
       await confirmPlateWarnings(await readPlateWarnings(res));
     } catch {
       alert("순서를 바꾸지 못했습니다. 서버 연결을 확인하고 다시 시도하세요.");
@@ -3053,7 +3051,7 @@ export default function ScheduleBoard() {
                       <th className={`px-1.5 py-0 text-center ${isJechae ? "" : "w-44"}`}>비고</th>
                       <th className="px-1.5 py-0 text-center w-28">소요(시간)</th>
                       <th className={`px-1.5 py-0 whitespace-nowrap ${isJechae ? "text-center w-40" : "text-center w-32"}`}>예상완료</th>
-                      <th className={`px-1.5 py-0 text-center ${!isJechae && isAdmin ? "w-[88px]" : "w-12"}`}></th>
+                      <th className="px-1.5 py-0 text-center w-12"></th>
                       <th className="px-1.5 py-0 text-center w-16">{isAdmin ? "삭제" : ""}</th>
                     </tr>
                   </thead>
@@ -3164,7 +3162,7 @@ export default function ScheduleBoard() {
                                     onClick={(e) => { e.stopPropagation(); toggleMoveSel(entry); }}
                                     disabled={moveBusy}
                                     aria-pressed={order > 0}
-                                    title={order > 0 ? `${order}번째로 고름 — 누르면 해제` : "여러 건을 골라 한 번에 옮기기 (고른 순서대로 놓입니다)"}
+                                    title={order > 0 ? `${order}번째로 고름 — 누르면 해제` : "고른 뒤 위쪽에 번호를 넣어 옮기기 (여러 건은 고른 순서대로 놓입니다)"}
                                     className={`no-drag w-[18px] h-[18px] shrink-0 border text-[10px] font-bold leading-none ${order > 0 ? "bg-blue-600 border-blue-700 text-white" : "bg-white border-gray-400 hover:border-blue-500 hover:bg-blue-50"}`}
                                   >
                                     {order > 0 ? order : ""}
@@ -3376,17 +3374,6 @@ export default function ScheduleBoard() {
                           <td className="px-1.5 py-0 text-center">
                             <div className="flex items-center justify-center gap-1 no-drag">
                               {isAdmin ? (<>
-                              {!isJechae && (
-                                <button
-                                  type="button"
-                                  onClick={() => setMoveDialogId(entry.id)}
-                                  disabled={loading || moveBusy || entries.length < 2}
-                                  className="px-1 h-5 text-[11px] leading-none border border-gray-300 bg-white text-gray-700 hover:border-blue-500 hover:text-blue-700 whitespace-nowrap disabled:opacity-40"
-                                  title="끌지 않고 번호를 넣어 순서 옮기기"
-                                >
-                                  이동
-                                </button>
-                              )}
                               <button
                                 onClick={() => { const o = allOrders.find((x) => x.id === entry.order_id); if (o) startEditOrder(o, false, entry.machine_id, entry); }}
                                 disabled={loading}
@@ -3461,7 +3448,7 @@ export default function ScheduleBoard() {
       </div>
 
       {/* 가운데: 1차 배정 (국/4×6/MB6/HDP 등 칸) — 제책 라인은 사용하지 않음 */}
-      <div className={`w-[432px] bg-white shadow-sm flex flex-col overflow-hidden shrink-0 ${isJechae ? "hidden" : ""}`}>
+      <div className={`w-[336px] bg-white shadow-sm flex flex-col overflow-hidden shrink-0 ${isJechae ? "hidden" : ""}`}>
         {/* 스크롤은 바깥에서 받고(스크롤바가 표 우측 테두리 바깥에 위치) 검정 테두리 표는 안쪽에 둔다 → 스크롤 생겨도 우측 라인 안 잘림 */}
         <div className={`flex-1 ${overWaitPanel ? "overflow-y-hidden" : "overflow-y-auto"}`}>
         <div className="border border-black m-3">
@@ -3559,7 +3546,7 @@ export default function ScheduleBoard() {
 
       {/* 우측: 배정 대기 주문 목록 */}
       <div
-        className={`w-[432px] bg-white border shadow-sm flex flex-col overflow-hidden shrink-0 ${
+        className={`${isJechae ? "w-[432px]" : "w-[336px]"} bg-white border shadow-sm flex flex-col overflow-hidden shrink-0 ${
           waitingDrop ? "ring-2 ring-red-400 bg-red-50/30" : ""
         }`}
         onDragOver={(e) => {
@@ -4096,24 +4083,6 @@ export default function ScheduleBoard() {
             </div>
           </div>
         </div>
-      );
-    })()}
-
-    {/* 매엽·윤전: 번호로 순서 이동 창 */}
-    {isAdmin && !isJechae && moveDialogId != null && (() => {
-      const entry = schedule.find((e) => e.id === moveDialogId);
-      if (!entry) return null;
-      const list = getEntriesForMachine(entry.machine_id);
-      return (
-        <MoveDialog
-          machineName={machines.find((m) => m.id === entry.machine_id)?.name ?? ""}
-          label={`${entry.product_name}${entry.component_part ? ` (${entry.component_part})` : ""}`}
-          current={list.findIndex((e) => e.id === entry.id) + 1}
-          total={list.length}
-          busy={moveBusy}
-          onMove={(pos) => handleMoveToPosition(entry.machine_id, [entry.id], pos)}
-          onClose={() => { if (!moveBusy) setMoveDialogId(null); }}
-        />
       );
     })()}
     </div>
