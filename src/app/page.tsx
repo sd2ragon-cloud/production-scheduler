@@ -3448,7 +3448,7 @@ export default function ScheduleBoard() {
       </div>
 
       {/* 가운데: 1차 배정 (국/4×6/MB6/HDP 등 칸) — 제책 라인은 사용하지 않음 */}
-      <div className={`w-[336px] bg-white shadow-sm flex flex-col overflow-hidden shrink-0 ${isJechae ? "hidden" : ""}`}>
+      <div className={`w-[420px] bg-white shadow-sm flex flex-col overflow-hidden shrink-0 ${isJechae ? "hidden" : ""}`}>
         {/* 스크롤은 바깥에서 받고(스크롤바가 표 우측 테두리 바깥에 위치) 검정 테두리 표는 안쪽에 둔다 → 스크롤 생겨도 우측 라인 안 잘림 */}
         <div className={`flex-1 ${overWaitPanel ? "overflow-y-hidden" : "overflow-y-auto"}`}>
         <div className="border border-black m-3">
@@ -3546,7 +3546,7 @@ export default function ScheduleBoard() {
 
       {/* 우측: 배정 대기 주문 목록 */}
       <div
-        className={`${isJechae ? "w-[432px]" : "w-[336px]"} bg-white border shadow-sm flex flex-col overflow-hidden shrink-0 ${
+        className={`${isJechae ? "w-[432px]" : "w-[420px]"} bg-white border shadow-sm flex flex-col overflow-hidden shrink-0 ${
           waitingDrop ? "ring-2 ring-red-400 bg-red-50/30" : ""
         }`}
         onDragOver={(e) => {
