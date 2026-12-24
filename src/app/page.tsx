@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useRef, useMemo, Fragment } from "react";
 import { useProcess } from "./components/ProcessContext";
 import { useAuth } from "./components/AuthContext";
+import { AssignDialog, type AssignChoice } from "./components/AssignDialog";
 import { parseParts, parsePartDurations, parsePartProcesses, partTotals, parsePartBuckets } from "@/lib/parts";
 import { parseDayShifts, parseDateShifts, isShiftMarker } from "@/lib/shifts";
 import { isDoubleSided } from "@/lib/print";
@@ -216,6 +217,9 @@ export default function ScheduleBoard() {
   const [allOrders, setAllOrders] = useState<Order[]>([]);
   const [schedule, setSchedule] = useState<ScheduleEntry[]>([]);
   const [buckets, setBuckets] = useState<Bucket[]>([]);
+  // 매엽·윤전: 카드의 [배정] 버튼으로 연 배정 창(어느 주문의 어느 위치 카드인지)
+  const [assignTarget, setAssignTarget] = useState<{ orderId: number; bucketId?: number } | null>(null);
+  const [assignBusy, setAssignBusy] = useState(false);
   // 되돌리기(Undo, 세션 방식): 각 라인별로 '변경 직전 상태' 스냅샷을 브라우저에 쌓아둔다.
   // fetchAll에서 상태가 실제로 바뀌면 직전 상태를 push하고, 되돌리기 시 서버로 복원한다.
   type UndoSnap = { orders: Order[]; entries: ScheduleEntry[]; buckets: Bucket[] };
@@ -401,7 +405,7 @@ export default function ScheduleBoard() {
   useEffect(() => {
     autoRefreshBlockedRef.current = loading || dragOrderId != null || dragEntryId != null || dragSplit != null || dragAll ||
       dragParts.length > 0 || waitReorderId != null || editingOrderId != null || editEntryId != null ||
-      editRollEntryId != null || editMachineId != null;
+      editRollEntryId != null || editMachineId != null || assignBusy;
   });
   useEffect(() => {
     const t = setInterval(() => {
@@ -875,6 +879,63 @@ export default function ScheduleBoard() {
     await markMoved(orderId, machineId);
     setLoading(false);
     await confirmPlateWarnings(warns);
+  };
+
+  // [배정] 창에서 고른 설비·자리에 배정. 드래그 배정과 같은 API를 쓰되, 고른 자리에 '새 줄'로 넣고
+  // (같은 제품이 이미 있어도 자동으로 합치지 않음) 나머지 구성은 방금 만든 그 줄에 묶는다.
+  const handleAssignAt = async (order: Order, c: AssignChoice) => {
+    if (!isAdmin || assignBusy) return;
+    setAssignBusy(true);
+    let saved = 0;
+    try {
+      // 창을 연 사이 다른 사람이 이 주문을 배정했거나 고른 자리의 작업이 없어졌는지 확인(이중 배정·엉뚱한 자리 방지)
+      const fresh = await fetch(`/api/schedule?process_line=${encodeURIComponent(processLine)}`, { cache: "no-store" }).then((r) => r.json());
+      if (!Array.isArray(fresh)) throw new Error();
+      const sig = (list: ScheduleEntry[]) => list.filter((e) => e.order_id === order.id)
+        .map((e) => `${e.id}|${e.machine_id}|${e.component_part}|${e.part_durations}`).sort().join("/");
+      const anchor = c.mergeEntryId ?? c.beforeEntryId;
+      if (sig(fresh) !== sig(schedule) || (anchor != null && !fresh.some((e: ScheduleEntry) => e.id === anchor && e.machine_id === c.machineId))) {
+        alert("그 사이 다른 사람이 배정을 바꿨습니다.\n화면을 새로 불러왔으니 다시 골라주세요.");
+        await fetchAll({ background: true });
+        return;
+      }
+      const post = async (part: string, minutes: number, mergeId: number | null) => {
+        const res = await fetch("/api/schedule/assign", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            order_id: order.id, machine_id: c.machineId, start_time: machineStartTimes[c.machineId] || "08:00",
+            component_part: part, alloc_minutes: minutes, before_entry_id: c.beforeEntryId,
+            merge: mergeId != null, merge_entry_id: mergeId,
+          }),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(d.error || "");
+        saved++;
+        if (Array.isArray(d.plate_warnings)) warns.push(...d.plate_warnings);
+        return Number(d.entry_id) || null;
+      };
+      const warns: PlateWarning[] = [];
+      if (c.parts.length === 0) {
+        await post("", 0, null);
+      } else {
+        let rowId = c.mergeEntryId;
+        for (const p of c.parts) {
+          const { remaining } = partRemaining(order, p);
+          rowId = await post(p, Math.max(0, remaining), rowId);
+        }
+      }
+      setAssignTarget(null);
+      await fetchAll();
+      await markMoved(order.id, c.machineId);
+      await confirmPlateWarnings(warns);
+    } catch (e) {
+      const why = e instanceof Error && e.message && !(e instanceof TypeError) ? e.message : "서버 연결을 확인하고 다시 시도하세요.";
+      alert(`${saved > 0 ? "일부 구성만 배정되었습니다. 화면을 확인하세요." : "배정하지 못했습니다."}\n${why}`);
+      await fetchAll().catch(() => {});
+    } finally {
+      setAssignBusy(false);
+    }
   };
 
   const handleReorderParts = async (entryId: number, parts: string[]) => {
@@ -2375,6 +2436,8 @@ export default function ScheduleBoard() {
               </>)}
             </div>
           </div>
+          <div className="flex items-end gap-2">
+          <div className="flex-1 min-w-0">
           {hasParts ? (
             <div className="flex flex-wrap gap-1 mt-1.5">
               {remainingParts.map((p) => {
@@ -2415,6 +2478,20 @@ export default function ScheduleBoard() {
               ))}
             </div>
           )}
+          </div>
+          {isAdmin && !isJechae && (
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); setAssignTarget({ orderId: order.id, bucketId }); }}
+              onMouseDown={(e) => e.stopPropagation()}
+              disabled={loading || assignBusy}
+              className="shrink-0 px-2.5 py-1 text-xs font-bold border border-blue-600 text-blue-700 bg-white hover:bg-blue-600 hover:text-white disabled:opacity-50"
+              title="끌지 않고 설비와 넣을 자리를 골라 배정"
+            >
+              배정
+            </button>
+          )}
+          </div>
           {/* 윤전은 수량을 제품명 뒤(' * 수량')에 표기하므로 여기선 제책만 별도 표기 */}
           {isJechae && order.quantity_sheets ? (
             <p className="text-xs font-medium text-gray-600 mt-1.5">{qtyLabel} : {order.quantity_sheets.toLocaleString()}부</p>
@@ -3994,6 +4071,34 @@ export default function ScheduleBoard() {
             </div>
           </div>
         </div>
+      );
+    })()}
+
+    {/* 매엽·윤전: 카드 [배정] 창 */}
+    {isAdmin && !isJechae && linesReady && assignTarget && (() => {
+      const order = orders.find((o) => o.id === assignTarget.orderId);
+      if (!order || !showsAt(order, assignTarget.bucketId)) return null;
+      const parts = partsAtLocation(order, assignTarget.bucketId);
+      return (
+        <AssignDialog
+          key={`${order.id}-${assignTarget.bucketId ?? "wait"}`}
+          title={`${order.product_name}${rollTag(order.quantity_sheets)}`}
+          parts={parts.map((p) => {
+            const { total, remaining } = partRemaining(order, p);
+            return { name: p, hint: total > 0 ? `(${Math.round(remaining / 6) / 10}h)` : "" };
+          })}
+          machines={machines.map((m) => {
+            const list = getEntriesForMachine(m.id);
+            return {
+              id: m.id, name: m.name,
+              lastEta: list.length ? formatEndTime(list[list.length - 1].end_time) : "",
+              rows: list.map((e) => ({ id: e.id, label: `${e.product_name}${e.component_part || e.component ? ` (${e.component_part || e.component})` : ""}${rollTag(e.quantity_sheets)}`, eta: formatEndTime(e.end_time), sameOrder: e.order_id === order.id })),
+            };
+          })}
+          busy={assignBusy}
+          onAssign={(c) => handleAssignAt(order, c)}
+          onClose={() => setAssignTarget(null)}
+        />
       );
     })()}
     </div>

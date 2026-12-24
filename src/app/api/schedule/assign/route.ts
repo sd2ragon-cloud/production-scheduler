@@ -148,5 +148,6 @@ export async function POST(req: NextRequest) {
   await recalcMachine(machine_id, today, start_time);
   const plate_warnings = await flagPlateChanges(plateBefore, [Number(machine_id)]);
 
-  return NextResponse.json({ success: true, plate_warnings });
+  // entry_id: 이번 배정이 들어간 행(새로 만든 행 또는 묶인 행). 여러 구성을 이어서 같은 행에 묶을 때 쓴다.
+  return NextResponse.json({ success: true, entry_id: newEntryId ?? existingId, plate_warnings });
 }
