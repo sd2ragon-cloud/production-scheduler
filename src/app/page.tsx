@@ -3,7 +3,6 @@
 import { useEffect, useState, useCallback, useRef, useMemo, Fragment } from "react";
 import { useProcess } from "./components/ProcessContext";
 import { useAuth } from "./components/AuthContext";
-import { MoveBar, moveToPosition } from "./components/MoveEntries";
 import { parseParts, parsePartDurations, parsePartProcesses, partTotals, parsePartBuckets } from "@/lib/parts";
 import { parseDayShifts, parseDateShifts, isShiftMarker } from "@/lib/shifts";
 import { isDoubleSided } from "@/lib/print";
@@ -217,9 +216,6 @@ export default function ScheduleBoard() {
   const [allOrders, setAllOrders] = useState<Order[]>([]);
   const [schedule, setSchedule] = useState<ScheduleEntry[]>([]);
   const [buckets, setBuckets] = useState<Bucket[]>([]);
-  // 매엽·윤전: 끌지 않고 번호로 순서 이동. moveSel=네모칸으로 고른 작업(고른 순서대로, 한 설비만)
-  const [moveSel, setMoveSel] = useState<{ machineId: number; ids: number[] } | null>(null);
-  const [moveBusy, setMoveBusy] = useState(false);
   // 되돌리기(Undo, 세션 방식): 각 라인별로 '변경 직전 상태' 스냅샷을 브라우저에 쌓아둔다.
   // fetchAll에서 상태가 실제로 바뀌면 직전 상태를 push하고, 되돌리기 시 서버로 복원한다.
   type UndoSnap = { orders: Order[]; entries: ScheduleEntry[]; buckets: Bucket[] };
@@ -405,7 +401,7 @@ export default function ScheduleBoard() {
   useEffect(() => {
     autoRefreshBlockedRef.current = loading || dragOrderId != null || dragEntryId != null || dragSplit != null || dragAll ||
       dragParts.length > 0 || waitReorderId != null || editingOrderId != null || editEntryId != null ||
-      editRollEntryId != null || editMachineId != null || moveBusy;
+      editRollEntryId != null || editMachineId != null;
   });
   useEffect(() => {
     const t = setInterval(() => {
@@ -1204,59 +1200,6 @@ export default function ScheduleBoard() {
     await fetchAll();
     await markMoved(movedOid, machineId, "amber"); // 설비 내 순서변경 = 노랑
     await confirmPlateWarnings(await readPlateWarnings(res));
-  };
-
-  // 네모칸으로 고르기/해제. 순서 이동은 같은 설비 안에서만 하므로 다른 설비와 섞어 고를 수 없다.
-  const toggleMoveSel = (entry: ScheduleEntry) => {
-    const alive = moveSel ? moveSel.ids.filter((id) => schedule.some((s) => s.id === id && s.machine_id === moveSel.machineId)) : [];
-    if (moveSel && alive.length > 0 && moveSel.machineId !== entry.machine_id) {
-      const name = machines.find((m) => m.id === moveSel.machineId)?.name ?? "다른 설비";
-      alert(`${name}에서 이미 ${alive.length}건을 골랐습니다.\n먼저 이동하거나 [선택 해제]를 누른 뒤 골라주세요.`);
-      return;
-    }
-    const ids = alive.includes(entry.id) ? alive.filter((id) => id !== entry.id) : [...alive, entry.id];
-    setMoveSel(ids.length ? { machineId: entry.machine_id, ids } : null);
-  };
-
-  // 고른 작업들을 같은 설비의 pos번 자리로 옮긴다. 저장·재계산·판 경고·노란 표시는 드래그 순서변경과 같다.
-  const handleMoveToPosition = async (machineId: number, ids: number[], pos: number) => {
-    if (!isAdmin || moveBusy) return;
-    setMoveBusy(true);
-    try {
-      const viewed = getEntriesForMachine(machineId).map((e) => e.id);
-      // 고르는 사이 다른 사람이 바꿨을 수 있어 최신 목록을 받아 그 위에서 옮긴다
-      const fresh = await fetch(`/api/schedule?process_line=${encodeURIComponent(processLine)}`, { cache: "no-store" }).then((r) => r.json());
-      if (!Array.isArray(fresh)) throw new Error();
-      const latest = (fresh as ScheduleEntry[]).filter((e) => e.machine_id === machineId).sort((a, b) => a.sequence - b.sequence).map((e) => e.id);
-      const moving = ids.filter((id) => latest.includes(id));
-      if (moving.length === 0) {
-        alert("고른 작업이 이 설비에 더 이상 없습니다. 화면을 새로 불러옵니다.");
-        setMoveSel(null);
-        await fetchAll();
-        return;
-      }
-      const order = moveToPosition(viewed, latest, moving, pos);
-      if (order.every((id, i) => id === latest[i])) { setMoveSel(null); return; } // 자리 변화 없음
-      const res = await fetch("/api/schedule/reorder", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ machine_id: machineId, entry_ids: order }),
-      });
-      if (!res.ok) {
-        alert((await res.json().catch(() => ({}))).error || "순서를 바꾸지 못했습니다.");
-        await fetchAll();
-        return;
-      }
-      await fetchAll();
-      setSchedule((prev) => prev.map((e) => (moving.includes(e.id) ? { ...e, mark_color: "amber" } : e)));
-      await Promise.all(moving.map((id) => fetch("/api/schedule/mark", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ entry_id: id, color: "amber" }) })));
-      setMoveSel(null);
-      await confirmPlateWarnings(await readPlateWarnings(res));
-    } catch {
-      alert("순서를 바꾸지 못했습니다. 서버 연결을 확인하고 다시 시도하세요.");
-    } finally {
-      setMoveBusy(false); // 실패했을 때는 고른 작업을 그대로 두어 다시 시도할 수 있게 한다
-    }
   };
 
   // 배정 대기 카드 순서 변경(위/아래 드래그). orderedIds = 재정렬 대상 주문 id들의 새 순서.
@@ -2837,23 +2780,8 @@ export default function ScheduleBoard() {
     {/* 고정 폭(반응형 축소 없음). 화면이 작으면 비율 축소 대신 가로/세로 스크롤로 본다. */}
     <div className="flex gap-4 h-full min-w-[1776px]">
       {/* 좌측: 설비별 배정 현황 */}
-      {/* 번호로 옮기는 동안엔 브라우저 스크롤 보정을 끈다(누른 줄을 따라 화면이 맨 위로 튀는 것 방지) */}
-      <div ref={listScrollRef} style={moveBusy ? { overflowAnchor: "none" } : undefined} className={`flex-1 space-y-3 pr-2 ${overWaitPanel ? "overflow-y-hidden" : "overflow-y-auto"}`}>
+      <div ref={listScrollRef} className={`flex-1 space-y-3 pr-2 ${overWaitPanel ? "overflow-y-hidden" : "overflow-y-auto"}`}>
         <div className="flex items-center justify-between mb-2 sticky top-0 bg-gray-50 py-2 z-10">
-          {/* 네모칸으로 고른 작업이 있으면 상단 줄을 덮어 이동 막대를 보여준다(목록이 밀리지 않게 덮는 방식) */}
-          {isAdmin && linesReady && moveSel && (() => {
-            const list = getEntriesForMachine(moveSel.machineId);
-            const ids = moveSel.ids.filter((id) => list.some((e) => e.id === id));
-            if (ids.length === 0) return null;
-            return (
-              <MoveBar
-                machineName={machines.find((m) => m.id === moveSel.machineId)?.name ?? ""}
-                count={ids.length} total={list.length} busy={moveBusy}
-                onMove={(pos) => handleMoveToPosition(moveSel.machineId, ids, pos)}
-                onClear={() => setMoveSel(null)}
-              />
-            );
-          })()}
           <div className="shrink-0">
             <h2 className="text-xl font-bold text-gray-900 whitespace-nowrap">기계별 작업 계획</h2>
             <p className="text-xs text-gray-500">{dateStr}</p>
@@ -3046,7 +2974,7 @@ export default function ScheduleBoard() {
                 <table className="w-full table-fixed">
                   <thead>
                     <tr className={`text-gray-500 border-b border-gray-200 h-7 ${isJechae ? "text-[13px]" : "text-[10px]"}`}>
-                      <th className={`px-1.5 py-0 text-left ${!isJechae && isAdmin ? "w-12" : "w-6"}`}>#</th>
+                      <th className="px-1.5 py-0 text-left w-6">#</th>
                       <th className="px-1.5 py-0 text-center">작업명</th>
                       <th className={`px-1.5 py-0 text-center ${isJechae ? "" : "w-44"}`}>비고</th>
                       <th className="px-1.5 py-0 text-center w-28">소요(시간)</th>
@@ -3153,24 +3081,7 @@ export default function ScheduleBoard() {
                             draggable={false}
                             onClick={(e) => { e.stopPropagation(); cycleMark(entry); }}
                           >
-                            {!isJechae && isAdmin ? (() => {
-                              const order = moveSel?.machineId === machine.id ? moveSel.ids.indexOf(entry.id) + 1 : 0;
-                              return (
-                                <span className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={(e) => { e.stopPropagation(); toggleMoveSel(entry); }}
-                                    disabled={moveBusy}
-                                    aria-pressed={order > 0}
-                                    title={order > 0 ? `${order}번째로 고름 — 누르면 해제` : "고른 뒤 위쪽에 번호를 넣어 옮기기 (여러 건은 고른 순서대로 놓입니다)"}
-                                    className={`no-drag w-[18px] h-[18px] shrink-0 border text-[10px] font-bold leading-none ${order > 0 ? "bg-blue-600 border-blue-700 text-white" : "bg-white border-gray-400 hover:border-blue-500 hover:bg-blue-50"}`}
-                                  >
-                                    {order > 0 ? order : ""}
-                                  </button>
-                                  {idx + 1}
-                                </span>
-                              );
-                            })() : idx + 1}
+                            {idx + 1}
                           </td>
                           <td className="px-1.5 py-0">
                             <div className="flex items-center gap-1 overflow-x-auto jobscroll">
@@ -3448,7 +3359,7 @@ export default function ScheduleBoard() {
       </div>
 
       {/* 가운데: 1차 배정 (국/4×6/MB6/HDP 등 칸) — 제책 라인은 사용하지 않음 */}
-      <div className={`w-[420px] bg-white shadow-sm flex flex-col overflow-hidden shrink-0 ${isJechae ? "hidden" : ""}`}>
+      <div className={`w-[432px] bg-white shadow-sm flex flex-col overflow-hidden shrink-0 ${isJechae ? "hidden" : ""}`}>
         {/* 스크롤은 바깥에서 받고(스크롤바가 표 우측 테두리 바깥에 위치) 검정 테두리 표는 안쪽에 둔다 → 스크롤 생겨도 우측 라인 안 잘림 */}
         <div className={`flex-1 ${overWaitPanel ? "overflow-y-hidden" : "overflow-y-auto"}`}>
         <div className="border border-black m-3">
@@ -3546,7 +3457,7 @@ export default function ScheduleBoard() {
 
       {/* 우측: 배정 대기 주문 목록 */}
       <div
-        className={`${isJechae ? "w-[432px]" : "w-[420px]"} bg-white border shadow-sm flex flex-col overflow-hidden shrink-0 ${
+        className={`w-[432px] bg-white border shadow-sm flex flex-col overflow-hidden shrink-0 ${
           waitingDrop ? "ring-2 ring-red-400 bg-red-50/30" : ""
         }`}
         onDragOver={(e) => {
