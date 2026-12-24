@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useRef, useMemo, Fragment } from "react";
 import { useProcess } from "./components/ProcessContext";
 import { useAuth } from "./components/AuthContext";
+import { HangulInput } from "./components/HangulInput";
 import { AssignDialog, type AssignChoice } from "./components/AssignDialog";
 import { parseParts, parsePartDurations, parsePartProcesses, partTotals, parsePartBuckets } from "@/lib/parts";
 import { parseDayShifts, parseDateShifts, isShiftMarker } from "@/lib/shifts";
@@ -3644,19 +3645,19 @@ export default function ScheduleBoard() {
             )}
             <form onSubmit={handleAddOrder} className="space-y-2">
               <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="text" placeholder="제품명 *" required
-                  className="border px-2 py-1.5 text-xs w-full"
+                {/* 제품명·구성·비고는 키보드가 영문 상태여도 항상 한글로 시작 */}
+                <HangulInput
+                  placeholder="제품명 *" required
+                  className="border px-2 py-1.5 text-xs"
                   value={newOrder.product_name}
-                  onChange={(e) => setNewOrder({ ...newOrder, product_name: e.target.value })}
+                  onChange={(v) => setNewOrder({ ...newOrder, product_name: v })}
                 />
-                <input
-                  type="text" placeholder="구성 (표지, 본문 등)"
-                  className="border px-2 py-1.5 text-xs w-full"
+                <HangulInput
+                  placeholder="구성 (표지, 본문 등)"
+                  className="border px-2 py-1.5 text-xs"
                   value={newOrder.component}
-                  onChange={(e) => {
+                  onChange={(comp) => {
                     // 구성 추가 시, 새로 들어온 구성은 '최상단 구성의 시간'을 그대로 적용(기존 구성 시간은 유지).
-                    const comp = e.target.value;
                     const np = parseParts(comp);
                     const first = np[0];
                     const topHour = (first != null && newOrder.partHours[first] != null)
@@ -3811,19 +3812,19 @@ export default function ScheduleBoard() {
                   );
                 })()}
                 {isJechae ? (
-                  <textarea
+                  <HangulInput
                     placeholder="비고 (Enter로 줄바꿈 — 출력물에 그대로 여러 줄로 나옵니다)"
-                    className="border px-2 py-1.5 text-xs w-full col-span-2 resize-y"
+                    className="border px-2 py-1.5 text-xs resize-y" wrapClassName="col-span-2"
                     rows={2}
                     value={newOrder.notes}
-                    onChange={(e) => setNewOrder({ ...newOrder, notes: e.target.value })}
+                    onChange={(v) => setNewOrder({ ...newOrder, notes: v })}
                   />
                 ) : (
-                  <input
-                    type="text" placeholder="비고"
-                    className="border px-2 py-1.5 text-xs w-full col-span-2"
+                  <HangulInput
+                    placeholder="비고"
+                    className="border px-2 py-1.5 text-xs" wrapClassName="col-span-2"
                     value={newOrder.notes}
-                    onChange={(e) => setNewOrder({ ...newOrder, notes: e.target.value })}
+                    onChange={(v) => setNewOrder({ ...newOrder, notes: v })}
                   />
                 )}
               </div>
