@@ -24,26 +24,41 @@ export function HangulInput({ value, onChange, placeholder, required, className 
   const [want, setWantState] = useState<Lang>("ko"); // 표시용. 글쇠 처리는 바로 반영되는 wantRef를 본다
   const wantRef = useRef<Lang>("ko");
   const setWant = (l: Lang) => { wantRef.current = l; setWantState(l); };
-  // 마지막 글자를 칠 때 확인된 키보드 상태와 그때의 want. 그 뒤 키보드 상태가 바뀌었으면 한/영을 누른 것이다.
-  const seen = useRef<{ os: Lang | null; want: Lang }>({ os: null, want: "ko" });
+  // 마지막으로 확인된 키보드 상태(null=모름). 한글을 조합하는 중이 아니면 한/영 키 신호가 아예 오지 않아 이것으로 알아챈다.
+  const seenOs = useRef<Lang | null>(null);
   const fieldRef = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   const composing = useRef<{ start: number; text: string; jamos: string[] } | null>(null);
-  // 영문으로 바꿔 넣는 중인 '맞는 내용'. 윈도우 입력기가 한글을 넣으면 이 내용으로 되돌린다.
-  const latin = useRef<{ text: string; pos: number; pending: boolean } | null>(null);
+  // 영문을 원할 때 칸에 있어야 할 '맞는 내용'. strict=방금 글자를 쳤다: 그 뒤 입력기가 한글을 넣거나
+  // 앞 글자를 지워도(크롬+윈도우 한글 입력기에서 실제로 온다) 모두 이 내용으로 되돌린다.
+  const latin = useRef<{ text: string; pos: number; pending: boolean; strict: boolean } | null>(null);
   const windowLeft = useRef(false);
   const toggledOnDown = useRef(false);
+  const toggledAt = useRef(-1000);
+  const letterAt = useRef(-1000);
 
   // 한/영 키: 키보드·브라우저에 따라 신호가 달라 알려진 값을 모두 본다(노트북은 오른쪽 Alt가 한/영)
   const isToggle = (e: React.KeyboardEvent) =>
     e.key === "HangulMode" || e.keyCode === 21 || e.code === "Lang1" || e.code === "AltRight";
-  const onToggle = () => { composing.current = null; setWant(flip(wantRef.current)); };
-  // 글자를 칠 때마다 실제 키보드 상태로 확인: 한/영 신호가 안 왔거나 두 번 온 키보드에서도 어긋나지 않는다
-  const observe = (os: Lang) => {
-    const { os: before, want: then } = seen.current;
-    if (before) { const w = os === before ? then : flip(then); if (w !== wantRef.current) setWant(w); }
-    seen.current = { os, want: wantRef.current };
+  const onToggle = (el: HTMLInputElement | HTMLTextAreaElement, at: number, midSyllable: boolean) => {
+    if (at - toggledAt.current < 80) return; // 한 번 눌렀는데 신호가 두 번 오는 키보드
+    toggledAt.current = at;
+    composing.current = null;
+    if (latin.current?.pending) applyLatin(el);
+    // 영문으로 바꿔 넣던 중이면, 입력기가 들고 있던 한글을 뒤늦게 넣어도 다음 글쇠 전까지 되돌린다
+    latin.current = wantRef.current === "en" ? { ...snapshot(el), strict: true } : null;
+    seenOs.current = midSyllable ? "en" : seenOs.current && flip(seenOs.current);
+    setWant(flip(wantRef.current));
+  };
+  const observe = (os: Lang, at: number) => {
+    const gap = at - letterAt.current;
+    letterAt.current = at;
+    // 영문으로 바꿔 넣는 중에는 연달아 친 글자 사이의 신호 변화를 믿지 않는다(그 사이에 한/영을 누를 수는 없다)
+    if (seenOs.current === "ko" && wantRef.current === "en" && os === "en" && gap < 120) return;
+    if (seenOs.current && seenOs.current !== os) setWant(flip(wantRef.current));
+    seenOs.current = os;
   };
 
+  const snapshot = (el: HTMLInputElement | HTMLTextAreaElement) => ({ text: el.value, pos: el.selectionStart ?? el.value.length, pending: false, strict: false });
   // 칸의 내용을 '맞는 영문 내용'으로 맞춘다(윈도우 입력기의 한글 조합은 이때 취소된다)
   const applyLatin = (el: HTMLInputElement | HTMLTextAreaElement) => {
     const g = latin.current;
@@ -63,34 +78,35 @@ export function HangulInput({ value, onChange, placeholder, required, className 
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     if (isToggle(e)) {
-      if (!e.repeat) { toggledOnDown.current = true; onToggle(); }
+      if (!e.repeat) { toggledOnDown.current = true; onToggle(e.currentTarget, e.timeStamp, e.nativeEvent.isComposing); }
       return;
     }
     if (e.key === "Shift" || e.key === "CapsLock") return;
     const el = e.currentTarget;
     const letter = /^Key[A-Z]$/.test(e.code) && !e.ctrlKey && !e.altKey && !e.metaKey;
     // 윈도우 입력기가 글쇠를 가져갔다 = 키보드가 한글 상태
-    if (e.nativeEvent.isComposing || e.keyCode === 229) {
+    const byIme = e.nativeEvent.isComposing || e.keyCode === 229;
+    if (letter) observe(byIme ? "ko" : "en", e.timeStamp);
+    if (wantRef.current === "en") {
+      // 영문을 원할 때: 들어갈 영문을 미리 정해 두고, 입력기가 한글을 넣으면 곧바로 이것으로 바꾼다.
+      // 키보드가 영문 상태면 저절로 같은 내용이 되므로 손대지 않는 것과 같다.
       composing.current = null;
-      if (letter) observe("ko");
-      if (wantRef.current === "ko") { latin.current = null; return; }
-      if (!letter && e.code !== "Backspace") return;
-      // 영문을 원하는데 키보드가 한글: 들어갈 영문을 미리 정해 두고, 입력기가 넣은 한글을 곧바로 이것으로 바꾼다
-      const g = latin.current;
-      const text = g?.pending ? g.text : el.value;
-      const a = g?.pending ? g.pos : el.selectionStart ?? text.length;
-      const b = g?.pending ? g.pos : el.selectionEnd ?? a;
+      if (latin.current?.pending) applyLatin(el);
+      const a = el.selectionStart ?? el.value.length;
+      const b = el.selectionEnd ?? a;
       if (letter) {
         const ch = e.shiftKey !== e.getModifierState("CapsLock") ? e.code[3] : e.code[3].toLowerCase();
-        latin.current = { text: text.slice(0, a) + ch + text.slice(b), pos: a + 1, pending: true };
-      } else {
+        latin.current = { text: el.value.slice(0, a) + ch + el.value.slice(b), pos: a + 1, pending: true, strict: true };
+      } else if (byIme && e.code === "Backspace") {
         const start = a === b ? Math.max(0, a - 1) : a;
-        latin.current = { text: text.slice(0, start) + text.slice(b), pos: start, pending: true };
+        latin.current = { text: el.value.slice(0, start) + el.value.slice(b), pos: start, pending: true, strict: true };
+      } else {
+        latin.current = snapshot(el);
       }
       return;
     }
-    if (latin.current?.pending) applyLatin(el);
     latin.current = null;
+    if (byIme) { composing.current = null; return; }
     const from = el.selectionStart ?? el.value.length;
     const to = el.selectionEnd ?? from;
     let cur = composing.current;
@@ -108,8 +124,7 @@ export function HangulInput({ value, onChange, placeholder, required, className 
       return;
     }
     if (!/^[a-zA-Z]$/.test(e.key)) return;
-    observe("en");
-    const jamo = wantRef.current === "ko" ? jamoOf(e.code, e.shiftKey) : null;
+    const jamo = jamoOf(e.code, e.shiftKey);
     if (!jamo) return;
     e.preventDefault();
     const start = cur ? cur.start : from;
@@ -125,23 +140,17 @@ export function HangulInput({ value, onChange, placeholder, required, className 
     ref: fieldRef, value, placeholder, required, onKeyDown,
     className: `${className} w-full pr-8`,
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-      const g = latin.current;
-      if (!g) { onChange(e.target.value); return; }
       const { inputType, data } = e.nativeEvent as InputEvent;
-      if (inputType === "insertText" && data && !/[ㄱ-ㅣ가-힣]/.test(data)) {
-        // 띄어쓰기·숫자처럼 그대로 들어온 글자는 살린다
-        latin.current = { text: g.text.slice(0, g.pos) + data + g.text.slice(g.pos), pos: g.pos + data.length, pending: false };
-      } else if (inputType !== "insertText" && !/Composition/.test(inputType ?? "")) {
-        latin.current = null; // 붙여넣기·지우기·되돌리기 등은 그대로 둔다
-        onChange(e.target.value);
-        return;
-      }
-      applyLatin(e.target);
+      const g = latin.current;
+      const byIme = /Composition/.test(inputType ?? "") || (inputType === "insertText" && /[ㄱ-ㅣ가-힣]/.test(data ?? ""));
+      if (g && (g.strict || byIme)) { applyLatin(e.target); return; }
+      if (g) latin.current = snapshot(e.target); // 띄어쓰기·숫자·지우기·붙여넣기는 그대로 둔다
+      onChange(e.target.value);
     },
     onKeyUp: (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       if (latin.current?.pending) applyLatin(e.currentTarget); // 입력기가 아무것도 넣지 않은 경우
       if (!isToggle(e)) return;
-      if (!toggledOnDown.current) onToggle(); // 누를 때 신호가 안 온 경우
+      if (!toggledOnDown.current) onToggle(e.currentTarget, e.timeStamp, false); // 누를 때 신호가 안 온 경우
       toggledOnDown.current = false;
     },
     onMouseDown: () => { composing.current = null; latin.current = null; },
@@ -149,7 +158,7 @@ export function HangulInput({ value, onChange, placeholder, required, className 
     onFocus: () => {
       // 다른 창에 다녀온 것이면 쓰던 상태 유지, 칸에 새로 들어온 것이면 한글부터
       if (!windowLeft.current) { setWant("ko"); toggledOnDown.current = false; }
-      seen.current = { os: null, want: wantRef.current };
+      seenOs.current = null;
       windowLeft.current = false;
     },
   };
@@ -165,7 +174,6 @@ export function HangulInput({ value, onChange, placeholder, required, className 
           latin.current = null;
           fieldRef.current?.focus(); // 먼저 들어가야(한글부터 시작) 아래에서 바꾼 상태가 남는다
           setWant(hangul ? "en" : "ko");
-          seen.current.want = wantRef.current;
         }}
         className={`absolute right-1 top-1.5 w-6 h-5 text-[10px] font-bold border ${hangul ? "bg-blue-50 border-blue-300 text-blue-700" : "bg-gray-100 border-gray-400 text-gray-700"}`}
         title={hangul ? "한글 입력 중 — 영문은 한/영 키를 누르거나 여기를 누르세요" : "영문 입력 중 — 한글은 한/영 키를 누르거나 여기를 누르세요"}
