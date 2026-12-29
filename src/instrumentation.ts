@@ -5,5 +5,8 @@ export async function register() {
   if (process.env.NEXT_RUNTIME === 'nodejs' && !process.env.RENDER) {
     const { startCfTunnel } = await import('./lib/cf-tunnel');
     startCfTunnel();
+    // MPS 현황으로 매엽 작업계획 보내기(설정 파일 data\mps-feed.json이 있을 때만 동작)
+    const { startMpsFeed } = await import('./lib/mps-feed');
+    startMpsFeed();
   }
 }
