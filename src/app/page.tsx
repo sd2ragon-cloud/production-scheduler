@@ -225,6 +225,9 @@ export default function ScheduleBoard() {
   // 매엽·윤전: 배정 창에 올린 카드들(null=닫힘)과, 네모칸으로 고른 카드들(고른 순서 = 들어갈 순서)
   const [assignTargets, setAssignTargets] = useState<CardRef[] | null>(null);
   const [cardPicks, setCardPicks] = useState<CardRef[]>([]);
+  // 방금 버튼으로 옮긴 카드들(잠깐 파란 테두리로 표시 + 안내 문구)
+  const [movedCards, setMovedCards] = useState<{ keys: string[]; text: string } | null>(null);
+  const movedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [assignBusy, setAssignBusy] = useState(false);
   const [assignBusyText, setAssignBusyText] = useState("");
   // 되돌리기(Undo, 세션 방식): 각 라인별로 '변경 직전 상태' 스냅샷을 브라우저에 쌓아둔다.
@@ -1292,7 +1295,7 @@ export default function ScheduleBoard() {
   };
 
   // 배정 대기 카드 순서 변경(위/아래 드래그). orderedIds = 재정렬 대상 주문 id들의 새 순서.
-  const handleReorderWaiting = async (orderedIds: number[]) => {
+  const handleReorderWaiting = async (orderedIds: number[]): Promise<boolean> => {
     // 낙관적 갱신: 대기 슬롯 위치에 새 순서대로 카드를 끼워넣어 즉시 반영.
     const idSet = new Set(orderedIds);
     setOrders((prev) => {
@@ -1301,12 +1304,45 @@ export default function ScheduleBoard() {
       let i = 0;
       return prev.map((o) => (idSet.has(o.id) ? seq[i++] : o));
     });
-    await fetch("/api/orders/reorder", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids: orderedIds, process_line: processLine }),
-    });
-    await fetchAll();
+    let ok = false;
+    try {
+      const res = await fetch("/api/orders/reorder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: orderedIds, process_line: processLine }),
+      });
+      ok = res.ok;
+    } catch { /* 아래에서 안내 */ }
+    if (!ok) alert("순서를 저장하지 못했습니다.\n서버 연결을 확인하고 다시 시도하세요.");
+    await fetchAll().catch(() => {});
+    return ok;
+  };
+
+  // 끌지 않고 버튼으로 카드 순서 변경(매엽·윤전). refs는 모두 같은 목록(배정 대기 또는 같은 1차 배정 칸)의 카드이고,
+  // 누른 순서대로 나란히 들어간다. to = 맨 위 / 맨 아래 / 이 주문 카드의 바로 위.
+  const moveCards = async (refs: CardRef[], to: "top" | "bottom" | number) => {
+    if (!isAdmin || loading || assignBusy || refs.length === 0) return;
+    const bucketId = refs[0].bucketId;
+    const current = orders.filter((o) => showsAt(o, bucketId)).map((o) => o.id);
+    const moving = refs.map((r) => r.orderId);
+    const rest = current.filter((id) => !moving.includes(id));
+    const at = to === "top" ? 0 : to === "bottom" ? rest.length : rest.indexOf(to);
+    if (at < 0) return;
+    const next = [...rest.slice(0, at), ...moving, ...rest.slice(at)];
+    if (next.join(",") !== current.join(",")) {
+      setLoading(true);
+      const ok = await handleReorderWaiting(next);
+      setLoading(false);
+      if (!ok) return; // 고른 카드는 그대로 두어 다시 시도할 수 있게 한다
+    }
+    const keys = refs.map(cardKey);
+    setCardPicks((prev) => prev.filter((p) => !keys.includes(cardKey(p))));
+    const nameOf = (id: number) => orders.find((o) => o.id === id)?.product_name ?? "";
+    const what = refs.length > 1 ? `제품 ${refs.length}개` : nameOf(moving[0]);
+    const where = to === "top" ? "맨 위로" : to === "bottom" ? "맨 아래로" : `${nameOf(to)} 위로`;
+    setMovedCards({ keys, text: `${what} → ${where} 옮김` });
+    if (movedTimer.current) clearTimeout(movedTimer.current);
+    movedTimer.current = setTimeout(() => setMovedCards(null), 6000);
   };
 
   // 지금 '배정 대기 카드 전체'를 순서 변경 목적으로 끌고 있는가 (부분 칩·설비 드래그·1차배정 카드가 아님)
@@ -2010,6 +2046,9 @@ export default function ScheduleBoard() {
     return live.some((p) => cardKey(p) === cardKey(c)) ? live.filter((p) => cardKey(p) !== cardKey(c)) : [...live, c];
   });
 
+  // 고른 카드가 모두 같은 목록에 있을 때만 순서를 옮길 수 있다(배정 대기와 1차 배정 칸이 섞이면 배정만 가능)
+  const picksInOneList = activePicks.length > 0 && activePicks.every((p) => p.bucketId === activePicks[0].bucketId);
+
   // 1차 배정 안 된(대기) 구성이 남아 있는 주문
   const waitingOrders = orders.filter((o) => showsAt(o, undefined));
   // 위치(대기=undefined / 칸=bucketId)에 '실제로 남아 있는 구성'만 표기 — 화면 카드와 일치시킨다.
@@ -2407,6 +2446,8 @@ export default function ScheduleBoard() {
     if (!hasParts && !showsAt(order, bucketId)) return null;
     const pickNo = activePicks.findIndex((p) => cardKey(p) === cardKey({ orderId: order.id, bucketId })) + 1; // 0=안 고름
     const isWaiting = bucketId === undefined; // 배정 대기에서만 카드 순서 변경(위/아래 드래그) 허용
+    const canDropAbove = pickNo === 0 && picksInOneList && activePicks[0].bucketId === bucketId; // 고른 카드를 이 카드 위로 옮길 수 있음
+    const justMoved = !!movedCards?.keys.includes(cardKey({ orderId: order.id, bucketId }));
     return (
       <div
         key={order.id}
@@ -2421,7 +2462,7 @@ export default function ScheduleBoard() {
         title={hasParts ? "이 카드의 구성 전체를 설비/칸으로 드래그 (칸=한 칸에 모아 1차 배정). 같은 목록 안에서 위/아래로 끌면 순서 변경" : (isWaiting ? "위/아래로 드래그하여 배정 대기 순서 변경" : "위/아래로 드래그하여 칸 안 순서 변경")}
         className={`p-2.5 border transition hover:shadow-sm cursor-grab active:cursor-grabbing ${
           dragOrderId === order.id && !dragPart ? "opacity-40" : ""
-        } ${(() => {
+        } ${justMoved ? "ring-2 ring-inset ring-blue-500" : ""} ${(() => {
           // 삽입 위치 표시선: 배정 대기는 대기 카드에만, 칸 순서변경은 그 칸의 카드에만 그린다.
           const mark = isWaiting
             ? (waitReorderId === order.id ? waitReorderAfter : null)
@@ -2524,18 +2565,18 @@ export default function ScheduleBoard() {
                 onClick={(e) => { e.stopPropagation(); toggleCardPick({ orderId: order.id, bucketId }); }}
                 disabled={loading || assignBusy}
                 className={`w-7 border text-xs font-bold disabled:opacity-50 ${pickNo > 0 ? "bg-blue-600 border-blue-700 text-white" : "bg-white border-gray-400 hover:border-blue-600 hover:bg-blue-50"}`}
-                title="여러 제품을 한 번에 배정하려면 누르세요 (누른 순서대로 들어갑니다)"
+                title="옮길 제품 고르기 (여러 개면 누른 순서대로 들어갑니다)"
               >
                 {pickNo > 0 ? pickNo : ""}
               </button>
               <button
                 type="button"
-                onClick={(e) => { e.stopPropagation(); setAssignTargets(pickNo > 0 ? activePicks : [{ orderId: order.id, bucketId }]); }}
+                onClick={(e) => { e.stopPropagation(); if (canDropAbove) moveCards(activePicks, order.id); else moveCards([{ orderId: order.id, bucketId }], "top"); }}
                 disabled={loading || assignBusy}
-                className="px-2.5 py-1 text-xs font-bold border border-blue-600 text-blue-700 bg-white hover:bg-blue-600 hover:text-white disabled:opacity-50"
-                title={pickNo > 0 && activePicks.length > 1 ? `고른 제품 ${activePicks.length}개를 함께 배정` : "끌지 않고 설비와 넣을 자리를 골라 배정"}
+                className={`w-[4.5rem] py-1 text-xs font-bold border border-blue-600 disabled:opacity-50 ${canDropAbove ? "bg-blue-600 text-white hover:bg-blue-800" : "text-blue-700 bg-white hover:bg-blue-600 hover:text-white"} ${activePicks.length > 0 && !canDropAbove ? "invisible" : ""}`}
+                title={canDropAbove ? "고른 제품을 이 카드 바로 위로 옮기기" : "이 카드를 목록 맨 위로 옮기기"}
               >
-                {pickNo > 0 && activePicks.length > 1 ? `${activePicks.length}개 배정` : "배정"}
+                {canDropAbove ? "여기 위로" : "맨 위로"}
               </button>
             </div>
           )}
@@ -3622,18 +3663,24 @@ export default function ScheduleBoard() {
           </button>
           )}
         </div>
-        {/* 매엽·윤전: 여러 제품을 골라 한 번에 배정하는 줄(고르기 전후 높이가 같아 카드가 밀리지 않는다) */}
+        {/* 매엽·윤전: 고른 제품의 순서를 옮기거나 설비에 배정하는 줄(고르기 전후 높이가 같아 카드가 밀리지 않는다) */}
         {isAdmin && !isJechae && (
           <div data-pickbar className={`h-10 shrink-0 px-3 border-b flex items-center gap-2 text-xs ${activePicks.length > 0 ? "bg-blue-700 text-white" : "bg-blue-50 text-blue-800"}`}>
             {activePicks.length === 0 ? (
-              <span>여러 제품을 한 번에 배정하려면 카드의 네모칸을 누르세요</span>
+              movedCards
+                ? <b className="truncate" title={movedCards.text}>{movedCards.text}</b>
+                : <span className="whitespace-nowrap">순서 변경: 네모칸으로 고르고, 넣을 자리에서 [여기 위로]를 누르세요</span>
             ) : (<>
               <span className="flex-1 whitespace-nowrap">
-                <b className="text-sm">제품 {activePicks.length}개</b> 선택
+                <b className="text-sm">{activePicks.length}개</b> 선택
                 <span className="text-blue-200 ml-2">{fmtH(activePicks.reduce((sum, p) => sum + locationMinutes(orders.filter((o) => o.id === p.orderId), p.bucketId), 0))}</span>
               </span>
-              <button type="button" disabled={loading || assignBusy} onClick={() => setAssignTargets(activePicks)} className="px-3 py-1 bg-white text-blue-700 font-bold hover:bg-blue-50 disabled:opacity-50">설비에 배정</button>
-              <button type="button" disabled={assignBusy} onClick={() => setCardPicks([])} className="px-2 py-1 border border-blue-300 hover:bg-blue-600">선택 해제</button>
+              {picksInOneList && (<>
+                <button type="button" disabled={loading || assignBusy} onClick={() => moveCards(activePicks, "top")} className="px-2 py-1 bg-white text-blue-700 font-bold whitespace-nowrap hover:bg-blue-50 disabled:opacity-50">맨 위로</button>
+                <button type="button" disabled={loading || assignBusy} onClick={() => moveCards(activePicks, "bottom")} className="px-2 py-1 bg-white text-blue-700 font-bold whitespace-nowrap hover:bg-blue-50 disabled:opacity-50">맨 아래로</button>
+              </>)}
+              <button type="button" disabled={loading || assignBusy} onClick={() => setAssignTargets(activePicks)} className="px-2 py-1 border border-blue-300 whitespace-nowrap hover:bg-blue-600 disabled:opacity-50">설비에 배정</button>
+              <button type="button" disabled={assignBusy} onClick={() => setCardPicks([])} className="px-2 py-1 border border-blue-300 whitespace-nowrap hover:bg-blue-600">해제</button>
             </>)}
           </div>
         )}
@@ -4137,7 +4184,7 @@ export default function ScheduleBoard() {
       );
     })()}
 
-    {/* 매엽·윤전: 카드 [배정] 창 */}
+    {/* 매엽·윤전: 고른 카드 [설비에 배정] 창 */}
     {isAdmin && !isJechae && linesReady && assignTargets && (() => {
       const targets = assignTargets.filter(stillThere);
       if (targets.length === 0) return null;

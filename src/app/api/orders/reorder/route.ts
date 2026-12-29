@@ -21,8 +21,13 @@ export async function POST(req: NextRequest) {
   // 같은 값(중복 슬롯)이 섞여 있으면 순서를 바꿔도 결과가 같아 보이므로, 앞 슬롯보다 항상 크게 만든다.
   for (let i = 1; i < slots.length; i++) if (slots[i] <= slots[i - 1]) slots[i] = slots[i - 1] + 1;
 
+  // 그 사이 삭제된 주문이 섞여 있으면 빼고 매긴다(슬롯 수와 어긋나 맨 끝 카드가 맨 위로 튀는 것 방지)
+  const alive = new Set((rows.rows as unknown as { id: number }[]).map((r) => Number(r.id)));
+  const targets = orderIds.filter((id) => alive.has(id));
+  if (targets.length === 0) return NextResponse.json({ success: true });
+
   await db.batch(
-    orderIds.map((id, i) => ({ sql: 'UPDATE orders SET sort_order = ? WHERE id = ?', args: [slots[i] ?? i, id] })),
+    targets.map((id, i) => ({ sql: 'UPDATE orders SET sort_order = ? WHERE id = ?', args: [slots[i], id] })),
     'write',
   );
   return NextResponse.json({ success: true });
