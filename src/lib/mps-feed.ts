@@ -3,8 +3,8 @@ import { appendFile, readFile } from 'fs/promises';
 import { getDb } from './db';
 import { SHIFTS, parseDateShifts, parseDayShifts } from './shifts';
 
-// MPS 현황으로 매엽 작업계획 보내기 (2026-12-29).
-//  - 보내는 것: 설비 이름 · 날짜 · 계획 조업시간 · 그중 쉬는 시간 · 배정된 작업시간 · 근무체제 이름. 제품명 · 주문 · 비고는 보내지 않는다.
+// MPS 현황으로 매엽 계획 조업시간 보내기 (2026-12-29).
+//  - 보내는 것: 설비 관리의 근무 달력에 지정된 일자별 조업시간 · 그중 쉬는 시간 · 근무체제 이름. 배정된 작업 · 제품명 · 주문은 읽지도 보내지도 않는다.
 //  - 이 노트북에서 밖으로 나가는 연결만 쓴다. 스케줄러 자료는 읽기만 한다(SELECT).
 //  - 10분마다 계산해 보고, 내용이 바뀌었거나 마지막 전송 뒤 3시간이 지났을 때만 보낸다(Cloudflare 무료 한도 절약).
 //    생산일이 바뀌는 08:00 직전(07:50~08:00)에는 바뀐 것이 없어도 한 번 보낸다 → MPS가 그날 계획을 확정한다.
@@ -19,11 +19,10 @@ const DAYS = 14;
 const EVERY_MS = 10 * 60_000;
 const RESEND_MS = 3 * 3600_000;
 
-export interface PlanRow { day: string; mc: string; op_h: number; off_h: number; busy_h: number; shift: string }
+export interface PlanRow { day: string; mc: string; op_h: number; off_h: number; shift: string }
 type Span = [number, number];
 interface Input {
   machines: { id: number; name: string; day_shifts?: string | null; date_shifts?: string | null }[];
-  entries: { machine_id: number; start_time: string; end_time: string }[];
   breaks: { start_min: number; end_min: number }[];
   downtimes: { machine_id: number; start_time: string; end_time: string }[];
 }
@@ -66,10 +65,7 @@ export function buildPlan(input: Input, today: string): PlanRow[] {
     const byDate = parseDateShifts(m.date_shifts);
     const byWeek = parseDayShifts(m.day_shifts);
     if (!Object.keys(byDate).length && !Object.keys(byWeek).length) continue; // 근무체제를 등록하지 않은 설비
-    const spans = (list: { machine_id: number; start_time: string; end_time: string }[]) =>
-      merge(list.filter((x) => Number(x.machine_id) === Number(m.id) && x.start_time && x.end_time).map((x) => [toMin(x.start_time), toMin(x.end_time)] as Span).filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b)));
-    const jobs = spans(input.entries);
-    const stops = spans(input.downtimes);
+    const stops = merge(input.downtimes.filter((x) => Number(x.machine_id) === Number(m.id) && x.start_time && x.end_time).map((x) => [toMin(x.start_time), toMin(x.end_time)] as Span).filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b)));
     for (let i = 0; i < DAYS; i++) {
       const day = dayAdd(today, i);
       const names = Object.prototype.hasOwnProperty.call(byDate, day) ? byDate[day] : byWeek[new Date(day + 'T00:00:00Z').getUTCDay()] || [];
@@ -78,9 +74,7 @@ export function buildPlan(input: Input, today: string): PlanRow[] {
       const shift = merge(names.map((n) => SHIFTS[n]).filter(Boolean).map((s) => [t0 + s.start, t0 + s.end] as Span));
       const rest = [0, 1440].flatMap((d) => input.breaks.map((b) => [t0 + d + Number(b.start_min), t0 + d + Number(b.end_min)] as Span));
       const free = minus(minus(shift, rest), stops);
-      let busy = 0;
-      for (const [a, b] of free) for (const [s, e] of jobs) busy += Math.max(0, Math.min(b, e) - Math.max(a, s));
-      rows.push({ day, mc: String(m.name), op_h: hours(length(shift)), off_h: hours(length(shift) - length(free)), busy_h: hours(busy), shift: names.join(' + ') || '휴무' });
+      rows.push({ day, mc: String(m.name), op_h: hours(length(shift)), off_h: hours(length(shift) - length(free)), shift: names.join(' + ') || '휴무' });
     }
   }
   return rows;
@@ -92,7 +86,6 @@ export async function readInput(): Promise<Input> {
   const own = 'machine_id IN (SELECT id FROM machines WHERE process_line = ? AND is_active = 1)';
   return {
     machines: (await get('SELECT id, name, day_shifts, date_shifts FROM machines WHERE process_line = ? AND is_active = 1 ORDER BY sort_order, id', [LINE])) as Input['machines'],
-    entries: (await get(`SELECT machine_id, start_time, end_time FROM schedule_entries WHERE ${own}`, [LINE])) as Input['entries'],
     breaks: (await get('SELECT start_min, end_min FROM breaks')) as Input['breaks'],
     downtimes: (await get(`SELECT machine_id, start_time, end_time FROM downtimes WHERE ${own}`, [LINE])) as Input['downtimes'],
   };
